@@ -1,0 +1,114 @@
+name: Build and Release PS5 Payload
+
+on:
+  push:
+    tags:
+      - '*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach ELF to (e.g. 0.2.2)'
+        required: true
+        default: '0.2.2'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18 cmake autoconf automake libtool m4 pkg-config perl wget python3
+
+      - name: Build and install embedded PS5 Payload SDK
+        run: |
+          make -C sdk clean install DESTDIR="$RUNNER_TEMP/ps5-payload-sdk"
+
+      - name: Build third-party PS5 ports
+        env:
+          PS5_PAYLOAD_SDK: ${{ runner.temp }}/ps5-payload-sdk
+        run: |
+          set -euo pipefail
+          NPROC=$(nproc)
+
+          bash ./zlib.sh
+          bash ./xz.sh
+          bash ./expat.sh
+
+          (
+            source "${PS5_PAYLOAD_SDK}/toolchain/prospero.sh"
+            T=$(mktemp -d)
+            trap 'rm -rf -- "$T"' EXIT
+            wget -q -L -O "$T/openssl.tar.gz" "https://github.com/openssl/openssl/releases/download/openssl-3.5.2/openssl-3.5.2.tar.gz"
+            tar xf "$T/openssl.tar.gz" -C "$T"
+            cd "$T/openssl-3.5.2"
+            ./Configure BSD-x86_64 no-tests no-apps no-shared --prefix="${PS5_HBROOT}"
+            make -j"$NPROC" build_sw
+            make install_sw DESTDIR="${PS5_PAYLOAD_SDK}/target"
+            "${PS5_CROSS_FIX_ROOT}" "${PS5_PAYLOAD_SDK}/target/${PS5_HBROOT}"
+          )
+
+          (
+            source "${PS5_PAYLOAD_SDK}/toolchain/prospero.sh"
+            T=$(mktemp -d)
+            trap 'rm -rf -- "$T"' EXIT
+            wget -q -L -O "$T/mhd.tar.gz" "https://ftp.gnu.org/gnu/libmicrohttpd/libmicrohttpd-1.0.1.tar.gz"
+            tar xf "$T/mhd.tar.gz" -C "$T"
+            export CFLAGS="-O1"
+            cd "$T/libmicrohttpd-1.0.1"
+            ./configure --prefix="${PS5_HBROOT}" --host=x86_64 \
+                --disable-shared --enable-static \
+                --disable-curl --disable-examples --disable-doc
+            make -j"$NPROC"
+            make install DESTDIR="${PS5_PAYLOAD_SDK}/target"
+            "${PS5_CROSS_FIX_ROOT}" "${PS5_PAYLOAD_SDK}/target/${PS5_HBROOT}"
+          )
+
+          bash ./libarchive.sh
+
+          (
+            source "${PS5_PAYLOAD_SDK}/toolchain/prospero.sh"
+            T=$(mktemp -d)
+            trap 'rm -rf -- "$T"' EXIT
+            git clone --depth=1 https://github.com/animetosho/rapidyenc.git "$T/rapidyenc"
+            ${CMAKE} -S "$T/rapidyenc" -B "$T/build" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+                -DDISABLE_SHARED=ON \
+                -DDISABLE_TOOL=ON \
+                -DDISABLE_CRC=ON \
+                -DDISABLE_ENCODE=ON
+            ${CMAKE} --build "$T/build" --target rapidyenc_static -j"$NPROC"
+            mkdir -p "${PS5_PAYLOAD_SDK}/target/user/homebrew/lib" "${PS5_PAYLOAD_SDK}/target/user/homebrew/include"
+            cp "$T/build/rapidyenc_static/librapidyenc.a" "${PS5_PAYLOAD_SDK}/target/user/homebrew/lib/"
+            cp "$T/rapidyenc/rapidyenc.h" "${PS5_PAYLOAD_SDK}/target/user/homebrew/include/"
+          )
+
+      - name: Build PS5 NZB Downloader ELF
+        env:
+          PS5_PAYLOAD_SDK: ${{ runner.temp }}/ps5-payload-sdk
+        run: |
+          make clean
+          make ps5_nzb_downloader.elf
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          cp ps5_nzb_downloader.elf "ps5_nzb_downloader_v${TAG}.elf"
+          file "ps5_nzb_downloader_v${TAG}.elf"
+          sha256sum "ps5_nzb_downloader_v${TAG}.elf"
+
+      - name: Upload ELF to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          ASSET="ps5_nzb_downloader_v${TAG}.elf"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --clobber
+          else
+            gh release create "$TAG" "$ASSET" --title "$TAG" --notes "Built with ps5-payload-dev/sdk (FW 1.00-14.42 support)"
+          fi
