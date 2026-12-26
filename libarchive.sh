@@ -17,7 +17,7 @@
 # this reuses it rather than adding a second crypto dependency.
 
 LIB_URL="https://github.com/libarchive/libarchive/releases/download"
-LIB_VER="3.8.9"
+LIB_VER="3.8.12"
 
 if [[ -z "$PS5_PAYLOAD_SDK" ]]; then
     echo "error: PS5_PAYLOAD_SDK is not set"

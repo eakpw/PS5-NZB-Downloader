@@ -4,7 +4,7 @@
 # sysroot. Only the library is needed, not the xz/xzdec CLI tools.
 
 LIB_URL="https://github.com/tukaani-project/xz/releases/download"
-LIB_VER="5.8.3"
+LIB_VER="5.8.5"
 
 if [[ -z "$PS5_PAYLOAD_SDK" ]]; then
     echo "error: PS5_PAYLOAD_SDK is not set"

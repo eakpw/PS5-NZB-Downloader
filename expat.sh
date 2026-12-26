@@ -3,8 +3,8 @@
 # x86_64-sie-ps5 target and installs it into the SDK sysroot. Modeled on
 # websrv/libmicrohttpd.sh -- same recipe, different upstream package.
 
-LIB_URL="https://github.com/libexpat/libexpat/releases/download/R_2_8_2"
-LIB_VER="2.8.2"
+LIB_URL="https://github.com/libexpat/libexpat/releases/download/R_2_11_0"
+LIB_VER="2.11.0"
 
 if [[ -z "$PS5_PAYLOAD_SDK" ]]; then
     echo "error: PS5_PAYLOAD_SDK is not set"

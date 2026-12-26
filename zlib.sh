@@ -2,8 +2,8 @@
 # Builds zlib (DEFLATE, needed for ZIP archive support in libarchive) for
 # the x86_64-sie-ps5 target and installs it into the SDK sysroot.
 
-LIB_URL="https://github.com/madler/zlib/releases/download/v1.3.2"
-LIB_VER="1.3.2"
+LIB_URL="https://github.com/madler/zlib/releases/download/v1.4"
+LIB_VER="1.4"
 
 if [[ -z "$PS5_PAYLOAD_SDK" ]]; then
     echo "error: PS5_PAYLOAD_SDK is not set"

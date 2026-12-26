@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to attach ELF to (e.g. 0.2.2)'
+        description: 'Release tag to attach ELF to (e.g. 0.2.3)'
         required: true
-        default: '0.2.2'
+        default: '0.2.3'
 
 permissions:
   contents: write
@@ -45,9 +45,9 @@ jobs:
             source "${PS5_PAYLOAD_SDK}/toolchain/prospero.sh"
             T=$(mktemp -d)
             trap 'rm -rf -- "$T"' EXIT
-            wget -q -L -O "$T/openssl.tar.gz" "https://github.com/openssl/openssl/releases/download/openssl-3.5.2/openssl-3.5.2.tar.gz"
+            wget -q -L -O "$T/openssl.tar.gz" "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz"
             tar xf "$T/openssl.tar.gz" -C "$T"
-            cd "$T/openssl-3.5.2"
+            cd "$T/openssl-3.5.10"
             ./Configure BSD-x86_64 no-tests no-apps no-shared --prefix="${PS5_HBROOT}"
             make -j"$NPROC" build_sw
             make install_sw DESTDIR="${PS5_PAYLOAD_SDK}/target"
@@ -58,10 +58,10 @@ jobs:
             source "${PS5_PAYLOAD_SDK}/toolchain/prospero.sh"
             T=$(mktemp -d)
             trap 'rm -rf -- "$T"' EXIT
-            wget -q -L -O "$T/mhd.tar.gz" "https://ftp.gnu.org/gnu/libmicrohttpd/libmicrohttpd-1.0.1.tar.gz"
+            wget -q -L -O "$T/mhd.tar.gz" "https://ftp.gnu.org/gnu/libmicrohttpd/libmicrohttpd-1.0.11.tar.gz"
             tar xf "$T/mhd.tar.gz" -C "$T"
             export CFLAGS="-O1"
-            cd "$T/libmicrohttpd-1.0.1"
+            cd "$T/libmicrohttpd-1.0.11"
             ./configure --prefix="${PS5_HBROOT}" --host=x86_64 \
                 --disable-shared --enable-static \
                 --disable-curl --disable-examples --disable-doc
