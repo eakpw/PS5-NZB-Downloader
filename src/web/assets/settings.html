@@ -12,7 +12,7 @@
 <body>
 <header class="site-header">
   <nav class="container-fluid">
-    <ul><li class="brand"><strong><img src="/favicon.svg" alt="" class="brand-icon"> PS5 NZB Downloader</strong><span class="version-tag">v0.2.4</span></li></ul>
+    <ul><li class="brand"><strong><img src="/favicon.svg" alt="" class="brand-icon"> PS5 NZB Downloader</strong><span class="version-tag">v0.2.5</span></li></ul>
     <ul>
       <li><a href="/" class="icon-link" title="Dashboard" aria-label="Dashboard"><i class="fa-solid fa-house fa-lg"></i></a></li>
     </ul>
@@ -37,7 +37,7 @@
         <div class="field"><label>Password</label><input type="password" name="nntp.password" placeholder="*********"></div>
       </div>
       <div class="field-row cols-2">
-        <div class="field"><label>Simultaneous connections</label><input type="number" min="1" max="50" name="nntp.max_connections" required></div>
+        <div class="field"><label>Simultaneous connections</label><input type="number" min="1" max="100" name="nntp.max_connections" required></div>
         <div class="field"><label>Auto-retry attempts</label><input type="number" min="0" max="20" name="queue.max_retries" required></div>
       </div>
       <p class="muted" style="margin-top:10px; margin-bottom:0px;">Connection settings apply immediately if nothing is downloading, otherwise as soon as the current download finishes.</p>

@@ -11,3 +11,11 @@
  * or NULL on error (missing file, malformed XML; already logged via
  * log_error()). Caller owns the returned job and must job_free() it. */
 job_t *nzb_parse_file(const char *path);
+
+/* Extracts any "{{password}}" segments (SABnzbd/NZBGet indexer convention)
+ * from name, registering each non-empty password on job via
+ * job_add_password(). If clean_out is non-NULL (with clean_cap > 0), writes
+ * name with all "{{...}}" blocks removed and surrounding spaces trimmed.
+ * Returns the number of passwords extracted. */
+int nzb_extract_filename_passwords(job_t *job, const char *name,
+                                   char *clean_out, size_t clean_cap);

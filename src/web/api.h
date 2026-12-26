@@ -23,11 +23,14 @@ enum MHD_Result api_jobs_get_nfo(struct MHD_Connection *conn, const char *id);
 enum MHD_Result api_jobs_create(struct MHD_Connection *conn, const unsigned char *nzb_data,
                                  size_t nzb_len, const char *nzb_filename,
                                  const char *display_name, const char *output_dir,
+                                 const char *password,
                                  int add_to_shadowmount, int auto_install_pkgs);
 enum MHD_Result api_jobs_pause(struct MHD_Connection *conn, const char *id);
 enum MHD_Result api_jobs_resume(struct MHD_Connection *conn, const char *id);
 enum MHD_Result api_jobs_cancel(struct MHD_Connection *conn, const char *id);
 enum MHD_Result api_jobs_retry(struct MHD_Connection *conn, const char *id);
+enum MHD_Result api_jobs_add_password(struct MHD_Connection *conn, const char *id,
+                                      const char *body, size_t body_len);
 enum MHD_Result api_jobs_delete(struct MHD_Connection *conn, const char *id);
 /* Installs .pkg files found under the job's output directory (see
  * job_ensure_pkg_scanned(), download.h) via pkg_install_file()

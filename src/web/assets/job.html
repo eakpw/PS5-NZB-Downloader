@@ -12,7 +12,7 @@
 <body>
 <header class="site-header">
   <nav class="container-fluid">
-    <ul><li class="brand"><strong><img src="/favicon.svg" alt="" class="brand-icon"> PS5 NZB Downloader</strong><span class="version-tag">v0.2.4</span></li></ul>
+    <ul><li class="brand"><strong><img src="/favicon.svg" alt="" class="brand-icon"> PS5 NZB Downloader</strong><span class="version-tag">v0.2.5</span></li></ul>
     <ul>
       <li><a href="/" class="icon-link" title="Dashboard" aria-label="Dashboard"><i class="fa-solid fa-house fa-lg"></i></a></li>
     </ul>
@@ -24,6 +24,19 @@
 
   <article id="job-header">
     <p class="muted">Loading&hellip;</p>
+  </article>
+
+  <article id="job-password-card">
+    <h3 style="margin-top:0;">Archive password</h3>
+    <p class="muted" id="pw-count-label">Configured passwords: -</p>
+    <form id="pw-form" class="field-row cols-2" style="align-items:end;">
+      <div class="field"><label for="pw-input">Add password</label><input type="text" id="pw-input" placeholder="Enter archive password"></div>
+      <div class="field" style="display:flex; gap:8px;">
+        <button type="submit">Add</button>
+        <button type="button" id="pw-retry-btn" class="secondary" style="display:none;">Add &amp; Retry</button>
+      </div>
+    </form>
+    <small id="pw-status" class="muted"></small>
   </article>
 
   <article>
@@ -43,6 +56,33 @@
 <script>
 const params = new URLSearchParams(location.search);
 const jobId = params.get('id');
+
+async function submitPassword(andRetry) {
+  const input = document.getElementById('pw-input');
+  const status = document.getElementById('pw-status');
+  const pw = input.value.trim();
+  if (!pw) return;
+  status.textContent = 'Saving...';
+  try {
+    const res = await apiPost('/api/jobs/' + encodeURIComponent(jobId) + '/password', { password: pw });
+    input.value = '';
+    if (andRetry) {
+      await apiPost('/api/jobs/' + encodeURIComponent(jobId) + '/retry');
+      status.textContent = 'Password added and job re-queued.';
+    } else {
+      status.textContent = 'Password added (total: ' + (res.password_count ?? 1) + ').';
+    }
+    refresh();
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+  }
+}
+
+document.getElementById('pw-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  submitPassword(false);
+});
+document.getElementById('pw-retry-btn').addEventListener('click', () => submitPassword(true));
 
 async function refresh() {
   if (!jobId) {
@@ -71,6 +111,11 @@ async function refresh() {
     ${job.output_dir ? `<p class="muted" style="margin-top:12px;">${escapeHtml(job.output_dir)}/${escapeHtml(job.name)}</p>` : ''}
     ${job.last_error ? `<p class="error-line" style="margin-top:12px;">${escapeHtml(job.last_error)}</p>` : ''}
   `;
+
+  document.getElementById('pw-count-label').textContent =
+    'Configured passwords: ' + (job.password_count || 0);
+  const retryBtn = document.getElementById('pw-retry-btn');
+  retryBtn.style.display = (job.state === 'failed' || job.state === 'cancelled') ? '' : 'none';
 
   document.getElementById('file-rows').innerHTML = job.files.map(f => {
     const fpct = f.segment_count ? Math.round((f.downloaded_segment_count / f.segment_count) * 100) : 0;

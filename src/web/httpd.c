@@ -24,6 +24,7 @@
 #define UPLOAD_FIELD_NAME "nzb"
 #define DISPLAY_NAME_FIELD_NAME "display_name"
 #define OUTPUT_DIR_FIELD_NAME "output_dir"
+#define PASSWORD_FIELD_NAME "password"
 #define ADD_SHADOWMOUNT_FIELD_NAME "add_to_shadowmount"
 #define AUTO_INSTALL_PKGS_FIELD_NAME "auto_install_pkgs"
 
@@ -44,6 +45,7 @@ typedef struct {
    * single upload_iterator() call (off==0 handled only). */
   char           display_name[256];  /* rename-on-add modal's confirmed name */
   char           output_dir[512];    /* add-NZB modal's "Output folder" input */
+  char           password[256];      /* add-NZB modal's optional archive password */
   int            add_to_shadowmount; /* "1" if the modal's checkbox was checked */
   int            auto_install_pkgs;  /* "1" if the modal's "Auto-install PKGs" checkbox was checked */
 } conn_ctx_t;
@@ -95,6 +97,15 @@ upload_iterator(void *cls, enum MHD_ValueKind kind, const char *key,
       size_t n = size < sizeof(ctx->output_dir) - 1 ? size : sizeof(ctx->output_dir) - 1;
       memcpy(ctx->output_dir, value, n);
       ctx->output_dir[n] = 0;
+    }
+    return MHD_YES;
+  }
+
+  if (!strcmp(key, PASSWORD_FIELD_NAME)) {
+    if (off == 0) {
+      size_t n = size < sizeof(ctx->password) - 1 ? size : sizeof(ctx->password) - 1;
+      memcpy(ctx->password, value, n);
+      ctx->password[n] = 0;
     }
     return MHD_YES;
   }
@@ -182,8 +193,8 @@ route_post(struct MHD_Connection *conn, const char *url, conn_ctx_t *ctx) {
                                  "missing '" UPLOAD_FIELD_NAME "' file field");
     }
     return api_jobs_create(conn, ctx->upload_data, ctx->upload_len, ctx->upload_filename,
-                            ctx->display_name, ctx->output_dir, ctx->add_to_shadowmount,
-                            ctx->auto_install_pkgs);
+                            ctx->display_name, ctx->output_dir, ctx->password,
+                            ctx->add_to_shadowmount, ctx->auto_install_pkgs);
   }
 
   if (!strcmp(url, "/api/config")) {
@@ -202,10 +213,11 @@ route_post(struct MHD_Connection *conn, const char *url, conn_ctx_t *ctx) {
       return json_respond_error(conn, MHD_HTTP_BAD_REQUEST, "malformed job action URL");
     }
 
-    if (!strcmp(action, "pause"))  return api_jobs_pause(conn, id);
-    if (!strcmp(action, "resume")) return api_jobs_resume(conn, id);
-    if (!strcmp(action, "cancel")) return api_jobs_cancel(conn, id);
-    if (!strcmp(action, "retry"))  return api_jobs_retry(conn, id);
+    if (!strcmp(action, "pause"))    return api_jobs_pause(conn, id);
+    if (!strcmp(action, "resume"))   return api_jobs_resume(conn, id);
+    if (!strcmp(action, "cancel"))   return api_jobs_cancel(conn, id);
+    if (!strcmp(action, "retry"))    return api_jobs_retry(conn, id);
+    if (!strcmp(action, "password")) return api_jobs_add_password(conn, id, ctx->raw_body, ctx->raw_body_len);
     if (!strcmp(action, "install-pkgs")) return api_jobs_install_pkgs(conn, id, ctx->raw_body, ctx->raw_body_len);
 
     return json_respond_error(conn, MHD_HTTP_NOT_FOUND, "unknown job action");

@@ -374,31 +374,49 @@ async function installPkgs(id) {
   }
 }
 
-/* "Some.Release.Name.2024.nzb" -> "Some Release Name 2024" -- the default
- * offered by the rename-on-add modal (see index.html's #rename-modal). */
-function suggestJobName(filename) {
-  return filename.replace(/\.nzb$/i, '').replace(/\./g, ' ').trim();
+/* Extract password from SABnzbd/NZBGet "{{password}}" filename convention. */
+function extractFilenamePassword(text) {
+  if (!text) return '';
+  const m = /\{\{([^}]+)\}\}/.exec(text);
+  return m ? m[1].trim() : '';
 }
 
-/* Resolves to { name, outputDir, shadowmount, autoInstallPkgs } (name
- * possibly edited from suggestedName), or null if cancelled. Falls back to
- * auto-accepting suggestedName (with the given defaultOutputDir and both
+/* "Some.Release.Name.2024{{pass}}.nzb" -> "Some Release Name 2024" -- the
+ * default offered by the rename-on-add modal (see index.html's #rename-modal). */
+function suggestJobName(filename) {
+  return filename
+    .replace(/\.nzb$/i, '')
+    .replace(/\{\{[^}]*\}\}/g, '')
+    .replace(/\./g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/* Resolves to { name, outputDir, password, shadowmount, autoInstallPkgs }
+ * (name possibly edited from suggestedName), or null if cancelled. Falls back
+ * to auto-accepting suggestedName (with the given defaultOutputDir and both
  * checkboxes off) on a page without #rename-modal. */
-function renamePrompt(suggestedName, defaultOutputDir) {
+function renamePrompt(suggestedName, defaultOutputDir, defaultPassword) {
   const dialog = document.getElementById('rename-modal');
   if (!dialog) {
     return Promise.resolve({
-      name: suggestedName, outputDir: defaultOutputDir || '', shadowmount: false, autoInstallPkgs: false,
+      name: suggestedName,
+      outputDir: defaultOutputDir || '',
+      password: defaultPassword || '',
+      shadowmount: false,
+      autoInstallPkgs: false,
     });
   }
 
   const input = dialog.querySelector('#rename-input');
   const outputInput = dialog.querySelector('#rename-output-dir');
+  const passwordInput = dialog.querySelector('#rename-password');
   const shadowmountInput = dialog.querySelector('#rename-shadowmount');
   const autoInstallInput = dialog.querySelector('#rename-auto-install-pkgs');
   const confirmBtn = dialog.querySelector('#rename-modal-confirm');
   input.value = suggestedName;
   outputInput.value = defaultOutputDir || '';
+  if (passwordInput) passwordInput.value = defaultPassword || '';
   shadowmountInput.checked = false;
   autoInstallInput.checked = false;
 
@@ -408,6 +426,7 @@ function renamePrompt(suggestedName, defaultOutputDir) {
       settle({
         name: input.value.trim(),
         outputDir: outputInput.value.trim(),
+        password: passwordInput ? passwordInput.value.trim() : '',
         shadowmount: shadowmountInput.checked,
         autoInstallPkgs: autoInstallInput.checked,
       });
@@ -416,10 +435,12 @@ function renamePrompt(suggestedName, defaultOutputDir) {
     confirmBtn.addEventListener('click', doConfirm);
     input.addEventListener('keydown', onKeydown);
     outputInput.addEventListener('keydown', onKeydown);
+    if (passwordInput) passwordInput.addEventListener('keydown', onKeydown);
     return () => {
       confirmBtn.removeEventListener('click', doConfirm);
       input.removeEventListener('keydown', onKeydown);
       outputInput.removeEventListener('keydown', onKeydown);
+      if (passwordInput) passwordInput.removeEventListener('keydown', onKeydown);
     };
   });
   input.focus();

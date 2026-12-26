@@ -25,11 +25,11 @@ typedef struct {
   char        seg_text[SEG_TEXT_MAX + 1];
   size_t      seg_text_len;
 
-  /* <head><meta type="password">...</meta></head> -- some indexers embed
-   * archive password(s) this way; collected into job->passwords for
-   * extract.c to try. True only between the start and end tag (meta has
-   * no children, so no stack needed). */
-  int         in_password_meta;
+  /* <head><meta type="password|pass|passwd|pwd">...</meta></head> and
+   * <head><meta type="title|name">...{{password}}...</meta></head> --
+   * indexers embed archive passwords in both forms; collected into
+   * job->passwords for extract.c to try. */
+  int         meta_mode; /* 0 = none, 1 = direct password, 2 = title/name (check {{...}}) */
   char        meta_text[META_TEXT_MAX + 1];
   size_t      meta_text_len;
 
@@ -149,7 +149,14 @@ start_element(void *user_data, const XML_Char *name, const XML_Char **attrs) {
   } else if (!strcmp(name, "meta")) {
     const char *type = find_attr(attrs, "type");
 
-    ctx->in_password_meta = (type && !strcasecmp(type, "password"));
+    if (type && (!strcasecmp(type, "password") || !strcasecmp(type, "pass") ||
+                 !strcasecmp(type, "passwd") || !strcasecmp(type, "pwd"))) {
+      ctx->meta_mode = 1;
+    } else if (type && (!strcasecmp(type, "title") || !strcasecmp(type, "name"))) {
+      ctx->meta_mode = 2;
+    } else {
+      ctx->meta_mode = 0;
+    }
     ctx->meta_text_len = 0;
     ctx->meta_text[0] = 0;
   }
@@ -170,7 +177,7 @@ char_data(void *user_data, const XML_Char *s, int len) {
     memcpy(ctx->seg_text + ctx->seg_text_len, s, (size_t)len);
     ctx->seg_text_len += (size_t)len;
     ctx->seg_text[ctx->seg_text_len] = 0;
-  } else if (ctx->in_password_meta) {
+  } else if (ctx->meta_mode) {
     remain = sizeof ctx->meta_text - 1 - ctx->meta_text_len;
     if (remain == 0) return;
     if ((size_t)len > remain) len = (int)remain;
@@ -213,12 +220,70 @@ end_element(void *user_data, const XML_Char *name) {
 
     ctx->in_segment = 0;
   } else if (!strcmp(name, "meta")) {
-    if (ctx->in_password_meta) {
+    if (ctx->meta_mode == 1) {
       trim_ws(ctx->meta_text);
       job_add_password(ctx->job, ctx->meta_text);
+    } else if (ctx->meta_mode == 2) {
+      nzb_extract_filename_passwords(ctx->job, ctx->meta_text, NULL, 0);
     }
-    ctx->in_password_meta = 0;
+    ctx->meta_mode = 0;
   }
+}
+
+int
+nzb_extract_filename_passwords(job_t *job, const char *name,
+                               char *clean_out, size_t clean_cap) {
+  const char *p = name;
+  size_t out_len = 0;
+  int found = 0;
+
+  if (clean_out && clean_cap > 0) clean_out[0] = 0;
+  if (!name) return 0;
+
+  while (*p) {
+    const char *open = strstr(p, "{{");
+    const char *close = open ? strstr(open + 2, "}}") : NULL;
+
+    if (!open || !close) {
+      if (clean_out && clean_cap > 0) {
+        size_t rem = strlen(p);
+        size_t space = clean_cap - 1 - out_len;
+        if (rem > space) rem = space;
+        memcpy(clean_out + out_len, p, rem);
+        out_len += rem;
+        clean_out[out_len] = 0;
+      }
+      break;
+    }
+
+    if (clean_out && clean_cap > 0) {
+      size_t prefix = (size_t)(open - p);
+      size_t space = clean_cap - 1 - out_len;
+      if (prefix > space) prefix = space;
+      memcpy(clean_out + out_len, p, prefix);
+      out_len += prefix;
+      clean_out[out_len] = 0;
+    }
+
+    {
+      size_t pw_len = (size_t)(close - (open + 2));
+      if (pw_len > 0) {
+        char pw[256];
+        if (pw_len >= sizeof pw) pw_len = sizeof pw - 1;
+        memcpy(pw, open + 2, pw_len);
+        pw[pw_len] = 0;
+        if (job) job_add_password(job, pw);
+        found++;
+      }
+    }
+
+    p = close + 2;
+  }
+
+  if (clean_out && clean_cap > 0) {
+    trim_ws(clean_out);
+  }
+  return found;
 }
 
 static const char *
@@ -239,6 +304,7 @@ nzb_parse_file(const char *path) {
   XML_Parser parser;
   parse_ctx_t ctx = {0};
   char buf[NZB_PARSE_CHUNK_SIZE];
+  char clean_name[256];
   job_t *job;
 
   if (!(f = fopen(path, "rb"))) {
@@ -250,6 +316,10 @@ nzb_parse_file(const char *path) {
     log_error("nzb: out of memory creating job");
     fclose(f);
     return NULL;
+  }
+  if (nzb_extract_filename_passwords(job, basename_of(path), clean_name, sizeof clean_name) > 0 &&
+      clean_name[0]) {
+    snprintf(job->name, sizeof job->name, "%s", clean_name);
   }
 
   if (!(parser = XML_ParserCreate(NULL))) {

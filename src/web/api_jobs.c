@@ -304,7 +304,8 @@ api_jobs_install_pkgs(struct MHD_Connection *conn, const char *id, const char *b
 enum MHD_Result
 api_jobs_create(struct MHD_Connection *conn, const unsigned char *nzb_data,
                 size_t nzb_len, const char *nzb_filename, const char *display_name,
-                const char *output_dir, int add_to_shadowmount, int auto_install_pkgs) {
+                const char *output_dir, const char *password,
+                int add_to_shadowmount, int auto_install_pkgs) {
   char scratch_dir[600], scratch_path[768];
   unsigned char rand_bytes[8];
   char rand_hex[17];
@@ -351,15 +352,44 @@ api_jobs_create(struct MHD_Connection *conn, const unsigned char *nzb_data,
     return json_respond_error(conn, MHD_HTTP_BAD_REQUEST, "NZB has no files");
   }
 
-  /* nzb_parse_file() names the job after the scratch path's random hex
-   * basename; prefer the original filename, or display_name if the client
-   * sent one. Also becomes the output directory name (download.c). */
-  if (display_name && display_name[0]) {
-    snprintf(job->name, sizeof job->name, "%s", display_name);
-    path_sanitize_component(job->name, sizeof job->name);
-  } else if (nzb_filename && nzb_filename[0]) {
-    snprintf(job->name, sizeof job->name, "%s", nzb_filename);
-    path_sanitize_component(job->name, sizeof job->name);
+  /* Extract any SABnzbd/NZBGet-style "{{password}}" from both the original
+   * uploaded filename and display_name, and strip "{{...}}" from the job/dir
+   * name. Also register any explicit password entered in the Add modal. */
+  {
+    char clean_nzb[256] = "";
+    char clean_disp[256] = "";
+
+    if (password && password[0]) {
+      job_add_password(job, password);
+    }
+    if (nzb_filename && nzb_filename[0]) {
+      nzb_extract_filename_passwords(job, nzb_filename, clean_nzb, sizeof clean_nzb);
+    }
+    if (display_name && display_name[0]) {
+      nzb_extract_filename_passwords(job, display_name, clean_disp, sizeof clean_disp);
+    }
+
+    /* nzb_parse_file() names the job after the scratch path's random hex
+     * basename; prefer the cleaned display_name or original filename. Also
+     * becomes the output directory name (download.c). */
+    if (clean_disp[0]) {
+      snprintf(job->name, sizeof job->name, "%s", clean_disp);
+      path_sanitize_component(job->name, sizeof job->name);
+    } else if (display_name && display_name[0]) {
+      snprintf(job->name, sizeof job->name, "%s", display_name);
+      path_sanitize_component(job->name, sizeof job->name);
+    } else if (clean_nzb[0]) {
+      snprintf(job->name, sizeof job->name, "%s", clean_nzb);
+      path_sanitize_component(job->name, sizeof job->name);
+    } else if (nzb_filename && nzb_filename[0]) {
+      snprintf(job->name, sizeof job->name, "%s", nzb_filename);
+      path_sanitize_component(job->name, sizeof job->name);
+    }
+
+    if (job->password_count > 0) {
+      log_info("[%s] api_jobs: registered %zu archive password(s) for %s",
+               job->id, job->password_count, job->name);
+    }
   }
 
   /* Full path, not a single component, so unlike job->name this doesn't
@@ -416,6 +446,38 @@ enum MHD_Result api_jobs_pause(struct MHD_Connection *conn, const char *id)  { r
 enum MHD_Result api_jobs_resume(struct MHD_Connection *conn, const char *id) { return run_action(conn, id, queue_resume_job, 0); }
 enum MHD_Result api_jobs_cancel(struct MHD_Connection *conn, const char *id) { return run_action(conn, id, queue_cancel_job, 1); }
 enum MHD_Result api_jobs_retry(struct MHD_Connection *conn, const char *id)  { return run_action(conn, id, queue_retry_job, 0); }
+
+enum MHD_Result
+api_jobs_add_password(struct MHD_Connection *conn, const char *id, const char *body, size_t body_len) {
+  cJSON *root, *pw;
+  job_t *job;
+  cJSON *resp = NULL;
+
+  if (!body || body_len == 0 || !(root = cJSON_ParseWithLength(body, body_len))) {
+    return json_respond_error(conn, MHD_HTTP_BAD_REQUEST, "invalid JSON");
+  }
+
+  pw = cJSON_GetObjectItemCaseSensitive(root, "password");
+  if (!cJSON_IsString(pw) || !pw->valuestring[0]) {
+    cJSON_Delete(root);
+    return json_respond_error(conn, MHD_HTTP_BAD_REQUEST, "missing non-empty 'password'");
+  }
+
+  queue_lock();
+  job = queue_find_job(g_app.queue, id);
+  if (job) {
+    job_add_password(job, pw->valuestring);
+    queue_save_job(g_app.queue, job);
+    log_info("[%s] api_jobs: added archive password (total: %zu)", job->id, job->password_count);
+    resp = job_to_json_summary(job);
+  }
+  queue_unlock();
+
+  cJSON_Delete(root);
+
+  if (!resp) return json_respond_error(conn, MHD_HTTP_NOT_FOUND, "no such job");
+  return json_respond(conn, MHD_HTTP_OK, resp);
+}
 
 enum MHD_Result
 api_jobs_delete(struct MHD_Connection *conn, const char *id) {

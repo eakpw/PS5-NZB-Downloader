@@ -12,7 +12,7 @@
 <body>
 <header class="site-header">
   <nav class="container-fluid">
-    <ul><li class="brand"><strong><img src="/favicon.svg" alt="" class="brand-icon"> PS5 NZB Downloader</strong><span class="version-tag">v0.2.4</span></li></ul>
+    <ul><li class="brand"><strong><img src="/favicon.svg" alt="" class="brand-icon"> PS5 NZB Downloader</strong><span class="version-tag">v0.2.5</span></li></ul>
     <ul>
       <li><a href="/settings.html" class="icon-link" title="Settings" aria-label="Settings"><i class="fa-solid fa-gear fa-lg"></i></a></li>
     </ul>
@@ -72,6 +72,10 @@
     <label for="rename-output-dir">Output folder</label>
     <input type="text" id="rename-output-dir">
     <small class="muted">Final destination once the download completes.</small>
+
+    <label for="rename-password">Archive password (optional)</label>
+    <input type="text" id="rename-password" placeholder="Auto-detected from NZB metadata or {{password}}">
+    <small class="muted">Auto-filled when found in the NZB filename or XML metadata.</small>
 
     <label class="shadowmount-row" for="rename-shadowmount">
       <input type="checkbox" id="rename-shadowmount">
@@ -204,6 +208,22 @@ window.refreshNow = refresh;
  * see api_jobs_create()) -- each valid .nzb gets its own rename-on-add
  * modal before uploading, so drop order stays predictable rather than a
  * pile of modals queuing up at once. */
+async function detectNzbPassword(file) {
+  const fromName = extractFilenamePassword(file.name);
+  if (fromName) return fromName;
+  try {
+    const head = await file.slice(0, 16384).text();
+    const metaPw = /<meta\s+[^>]*type=["'](?:password|pass|passwd|pwd)["'][^>]*>([^<]+)<\/meta>/i.exec(head);
+    if (metaPw && metaPw[1].trim()) return metaPw[1].trim();
+    const metaTitle = /<meta\s+[^>]*type=["'](?:title|name)["'][^>]*>([^<]+)<\/meta>/i.exec(head);
+    if (metaTitle) {
+      const fromTitle = extractFilenamePassword(metaTitle[1]);
+      if (fromTitle) return fromTitle;
+    }
+  } catch (_) {}
+  return '';
+}
+
 async function queueFiles(fileList) {
   const files = Array.from(fileList);
   if (!files.length) return;
@@ -226,7 +246,8 @@ async function queueFiles(fileList) {
       continue;
     }
 
-    const choice = await renamePrompt(suggestJobName(file.name), defaultOutputDir);
+    const detectedPassword = await detectNzbPassword(file);
+    const choice = await renamePrompt(suggestJobName(file.name), defaultOutputDir, detectedPassword);
     if (choice === null) continue;
 
     try {
@@ -234,6 +255,7 @@ async function queueFiles(fileList) {
       fd.append('nzb', file, file.name);
       fd.append('display_name', choice.name);
       fd.append('output_dir', choice.outputDir);
+      if (choice.password) fd.append('password', choice.password);
       fd.append('add_to_shadowmount', choice.shadowmount ? '1' : '0');
       fd.append('auto_install_pkgs', choice.autoInstallPkgs ? '1' : '0');
       const r = await fetch('/api/jobs', { method: 'POST', body: fd });
