@@ -38,12 +38,14 @@ typedef struct {
   archive_kind_t kind;
   char base[400];  /* identity shared by every volume of the same set, e.g. "movie" for both "movie.rar" and "movie.r00", or "movie" for "movie.7z.001"/"movie.7z.002" */
   long volume;      /* ascending sort key within a (kind, base) group -- NOT necessarily the number printed in the filename, see classify() */
+  int explicit_part; /* nonzero when filename matched an explicit multi-volume pattern (.partN.rar, .rNN, -N-TOTAL.rar, .7z.NNN) */
 } archive_id_t;
 
 typedef struct {
   archive_kind_t kind;
   char base[400];
   long volume;
+  int explicit_part;
   char filename[512];
 } member_t;
 
@@ -80,6 +82,11 @@ all_digits(const char *s, size_t len) {
   return 1;
 }
 
+static int
+is_vol_sep(char c) {
+  return c == '-' || c == '_' || c == '.';
+}
+
 static void
 set_base(archive_id_t *out, const char *name, size_t base_len) {
   if (base_len >= sizeof out->base) base_len = sizeof out->base - 1;
@@ -106,8 +113,43 @@ classify(const char *name, archive_id_t *out) {
       set_base(out, name, i - 5);
       out->kind = AKIND_RAR;
       out->volume = strtol(name + i, NULL, 10);
+      out->explicit_part = 1;
       return 1;
     }
+
+    /* Common Usenet multi-volume "<base><sep><N><sep><TOTAL>.rar",
+     * e.g. "2026-12-18-I-18-32-14-I-258-264.rar" (part 258 of 264).
+     * Requires TOTAL >= 2 and 0 <= N <= TOTAL so dates like
+     * "backup-2026-12.rar" (2026 > 12) are not misclassified. */
+    if (i != digits_end && i > 1 && is_vol_sep(name[i - 1])) {
+      long total = strtol(name + i, NULL, 10);
+      size_t part_end = i - 1;
+      size_t part_start = part_end;
+
+      while (part_start > 0 && isdigit((unsigned char)name[part_start - 1])) part_start--;
+      if (part_start != part_end && part_start > 1 && is_vol_sep(name[part_start - 1])) {
+        long part = strtol(name + part_start, NULL, 10);
+
+        if (total >= 2 && part >= 0 && part <= total) {
+          size_t prefix_len = part_start - 1;
+          char suffix[32];
+          size_t suf_len;
+
+          snprintf(suffix, sizeof suffix, "#%ld", total);
+          suf_len = strlen(suffix);
+          if (prefix_len + suf_len >= sizeof out->base) {
+            prefix_len = sizeof out->base - 1 - suf_len;
+          }
+          memcpy(out->base, name, prefix_len);
+          memcpy(out->base + prefix_len, suffix, suf_len + 1);
+          out->kind = AKIND_RAR;
+          out->volume = part;
+          out->explicit_part = 1;
+          return 1;
+        }
+      }
+    }
+
     /* Old-style start "<base>.rar" (volume 0 -- always sorts before any
      * ".r00"/".r01"/... continuation, see below). */
     set_base(out, name, len - 4);
@@ -125,6 +167,7 @@ classify(const char *name, archive_id_t *out) {
       set_base(out, name, (size_t)(p - name));
       out->kind = AKIND_RAR;
       out->volume = 1 + letter_offset * 100 + strtol(p + 2, NULL, 10); /* r00 -> 1, ..., r99 -> 100, s00 -> 101, ... */
+      out->explicit_part = 1;
       return 1;
     }
   }
@@ -145,6 +188,7 @@ classify(const char *name, archive_id_t *out) {
       set_base(out, name, i - 4);
       out->kind = AKIND_SEVENZ;
       out->volume = strtol(name + digits_end, NULL, 10);
+      out->explicit_part = 1;
       return 1;
     }
   }
@@ -159,12 +203,116 @@ classify(const char *name, archive_id_t *out) {
   return 0;
 }
 
+typedef struct {
+  int  is_rar;
+  int  is_rar5;
+  int  headers_encrypted;
+  int  is_multivolume;
+  int  is_first_volume;
+  int  has_vol_num;
+  long vol_num;
+} rar_probe_t;
+
+static unsigned long long
+rar5_vint(const unsigned char *buf, size_t len, size_t *pos) {
+  unsigned long long result = 0;
+  unsigned shift;
+
+  for (shift = 0; *pos < len && shift < 64; shift += 7) {
+    unsigned char b = buf[(*pos)++];
+    result |= (unsigned long long)(b & 0x7f) << shift;
+    if (!(b & 0x80)) return result;
+  }
+  return 0;
+}
+
+/* Inspects the binary header of a RAR4 or RAR5 file to determine whether it
+ * is part of a multi-volume archive and (for RAR5) its exact 0-based volume
+ * index. When allow_decrypt is nonzero and headers are encrypted, uses
+ * rar5_probe_encrypted_volume() with job->passwords[]. */
+static void
+rar_probe_file(const char *path, const job_t *job, int allow_decrypt, rar_probe_t *out) {
+  static const unsigned char rar5_sig[8] = {'R','a','r','!',0x1A,0x07,0x01,0x00};
+  static const unsigned char rar4_sig[7] = {'R','a','r','!',0x1A,0x07,0x00};
+  unsigned char buf[256];
+  FILE *f;
+  size_t n;
+
+  memset(out, 0, sizeof *out);
+  if (!(f = fopen(path, "rb"))) return;
+  n = fread(buf, 1, sizeof buf, f);
+  fclose(f);
+
+  if (n >= 16 && !memcmp(buf, rar5_sig, 8)) {
+    size_t pos = 12; /* skip 8-byte sig + 4-byte header CRC32 */
+    unsigned long long hdr_size, hdr_type, hdr_flags;
+
+    out->is_rar = 1;
+    out->is_rar5 = 1;
+
+    hdr_size = rar5_vint(buf, n, &pos);
+    (void)hdr_size;
+    if (pos >= n) return;
+    hdr_type = rar5_vint(buf, n, &pos);
+    if (pos >= n) return;
+    hdr_flags = rar5_vint(buf, n, &pos);
+
+    if (hdr_type == 4) { /* HEAD_CRYPT */
+      out->headers_encrypted = 1;
+      if (allow_decrypt && job) {
+        int mv = 0;
+        long vnum = 0;
+        if (rar5_probe_encrypted_volume(path, job, &mv, &vnum)) {
+          out->is_multivolume = mv;
+          if (mv) {
+            out->has_vol_num = 1;
+            out->vol_num = vnum;
+            out->is_first_volume = (vnum == 0);
+          }
+        }
+      }
+      return;
+    }
+
+    if (hdr_type == 1) { /* HEAD_MAIN */
+      unsigned long long aflags;
+
+      if (hdr_flags & 0x0001) (void)rar5_vint(buf, n, &pos); /* extra_size */
+      if (hdr_flags & 0x0002) (void)rar5_vint(buf, n, &pos); /* data_size */
+      if (pos >= n) return;
+      aflags = rar5_vint(buf, n, &pos);
+      if (aflags & 0x0001) { /* MHFL_VOLUME */
+        out->is_multivolume = 1;
+        out->has_vol_num = 1;
+        if ((aflags & 0x0002) && pos < n) { /* MHFL_VOLNUMBER */
+          out->vol_num = (long)rar5_vint(buf, n, &pos);
+        } else {
+          out->vol_num = 0;
+        }
+        out->is_first_volume = (out->vol_num == 0);
+      }
+    }
+    return;
+  }
+
+  if (n >= 14 && !memcmp(buf, rar4_sig, 7)) {
+    out->is_rar = 1;
+    out->is_rar5 = 0;
+    if (buf[9] == 0x73) { /* MAIN_HEAD */
+      unsigned flags = (unsigned)buf[10] | ((unsigned)buf[11] << 8);
+      out->is_multivolume = (flags & 0x0001) ? 1 : 0;   /* MHD_VOLUME */
+      out->is_first_volume = (flags & 0x0100) ? 1 : 0;  /* MHD_FIRSTVOLUME */
+      out->headers_encrypted = (flags & 0x0080) ? 1 : 0;/* MHD_PASSWORD */
+    }
+  }
+}
+
 static int
 cmp_member_volume(const void *a, const void *b) {
   const member_t *ma = a, *mb = b;
   if (ma->volume < mb->volume) return -1;
   if (ma->volume > mb->volume) return 1;
-  return 0;
+  return strcmp(ma->filename, mb->filename);
 }
 
 /* Rejects an absolute path or ".." component before it's joined onto
@@ -537,6 +685,243 @@ peek_archive_total_bytes(const char **volumes, const job_t *job) {
   return total;
 }
 
+/* Strips a trailing numeric suffix (plus optional '-', '_', or '.'
+ * separator) from filename's stem (minus ".rar" if present), e.g.
+ * "release-001.rar" -> stem "release", num 1. Returns 1 if trailing digits
+ * were found and stem is non-empty, 0 otherwise. */
+static int
+split_trailing_number(const char *filename, char *stem_out, size_t stem_cap, long *num_out) {
+  size_t end = strlen(filename);
+  size_t i;
+
+  if (has_suffix_ci(filename, ".rar")) end -= 4;
+  i = end;
+  while (i > 0 && isdigit((unsigned char)filename[i - 1])) i--;
+  if (i == end || i == 0) return 0;
+
+  *num_out = strtol(filename + i, NULL, 10);
+  if (i > 1 && is_vol_sep(filename[i - 1])) i--;
+  if (i == 0) return 0;
+
+  if (i >= stem_cap) i = stem_cap - 1;
+  memcpy(stem_out, filename, i);
+  stem_out[i] = 0;
+  return 1;
+}
+
+/* Collects archive members from entries[] in dir (using filename rules plus
+ * RAR magic detection for obfuscated extensionless files), then rescues any
+ * single-member RAR files whose binary headers declare MHFL_VOLUME /
+ * MHD_VOLUME so non-standard or obfuscated multi-volume RAR sets are grouped
+ * instead of opened volume-by-volume. */
+static size_t
+collect_and_refine_members(const char *dir, const dirent_info_t *entries, size_t entry_count,
+                           const job_t *job, member_t *members) {
+  size_t ei, mi, mj, member_count = 0;
+  rar_probe_t *probes = NULL;
+  int *is_orphan_mv = NULL;
+  size_t orphan_mv_count = 0;
+
+  for (ei = 0; ei < entry_count; ei++) {
+    archive_id_t c;
+
+    if (entries[ei].is_dir) continue;
+
+    if (classify(entries[ei].name, &c)) {
+      members[member_count].kind = c.kind;
+      snprintf(members[member_count].base, sizeof members[member_count].base, "%s", c.base);
+      members[member_count].volume = c.volume;
+      members[member_count].explicit_part = c.explicit_part;
+      snprintf(members[member_count].filename, sizeof members[member_count].filename,
+               "%s", entries[ei].name);
+      member_count++;
+    } else {
+      char path[1200];
+      rar_probe_t pr;
+
+      snprintf(path, sizeof path, "%s/%s", dir, entries[ei].name);
+      rar_probe_file(path, job, 0, &pr);
+      if (pr.is_rar) {
+        members[member_count].kind = AKIND_RAR;
+        snprintf(members[member_count].base, sizeof members[member_count].base, "%s", entries[ei].name);
+        members[member_count].volume = 0;
+        members[member_count].explicit_part = 0;
+        snprintf(members[member_count].filename, sizeof members[member_count].filename,
+                 "%s", entries[ei].name);
+        member_count++;
+      }
+    }
+  }
+
+  if (member_count < 2) return member_count;
+
+  /* Identify single-file RAR members that didn't match an explicit pattern
+   * and probe their binary headers to see if they are actually multi-volume. */
+  if (!(probes = calloc(member_count, sizeof *probes)) ||
+      !(is_orphan_mv = calloc(member_count, sizeof *is_orphan_mv))) {
+    free(probes);
+    free(is_orphan_mv);
+    return member_count;
+  }
+
+  for (mi = 0; mi < member_count; mi++) {
+    size_t same = 0;
+    char path[1200];
+
+    if (members[mi].kind != AKIND_RAR || members[mi].explicit_part) continue;
+    for (mj = 0; mj < member_count; mj++) {
+      if (members[mj].kind == AKIND_RAR && !strcmp(members[mj].base, members[mi].base)) same++;
+    }
+    if (same > 1) continue;
+
+    snprintf(path, sizeof path, "%s/%s", dir, members[mi].filename);
+    rar_probe_file(path, job, 1, &probes[mi]);
+    if (probes[mi].is_multivolume) {
+      is_orphan_mv[mi] = 1;
+      orphan_mv_count++;
+    }
+  }
+
+  if (orphan_mv_count >= 2) {
+    /* Pass 1: group multi-volume orphans that share a stripped stem
+     * (e.g. "release-001.rar", "release-002.rar" or "release.01.rar"). */
+    char (*stems)[400] = calloc(member_count, sizeof *stems);
+    long *stem_nums = calloc(member_count, sizeof *stem_nums);
+    int *has_stem = calloc(member_count, sizeof *has_stem);
+
+    if (stems && stem_nums && has_stem) {
+      for (mi = 0; mi < member_count; mi++) {
+        if (!is_orphan_mv[mi]) continue;
+        has_stem[mi] = split_trailing_number(members[mi].filename, stems[mi], sizeof stems[mi], &stem_nums[mi]);
+      }
+
+      for (mi = 0; mi < member_count; mi++) {
+        size_t matches = 0;
+
+        if (!is_orphan_mv[mi] || !has_stem[mi]) continue;
+        for (mj = 0; mj < member_count; mj++) {
+          if (is_orphan_mv[mj] && has_stem[mj] && !strcmp(stems[mj], stems[mi])) matches++;
+        }
+        if (matches >= 2) {
+          snprintf(members[mi].base, sizeof members[mi].base, "__stem__:%s", stems[mi]);
+          if (probes[mi].has_vol_num) {
+            members[mi].volume = probes[mi].vol_num;
+          } else {
+            members[mi].volume = probes[mi].is_first_volume ? -1 : stem_nums[mi];
+          }
+          members[mi].explicit_part = 1;
+          is_orphan_mv[mi] = 0;
+        }
+      }
+    }
+    free(stems);
+    free(stem_nums);
+    free(has_stem);
+
+    /* Pass 2: group any remaining multi-volume RAR5 orphans (e.g. completely
+     * random obfuscated filenames) using their exact binary vol_num. If two
+     * separate obfuscated sets happen to coexist (duplicate vol_num), place
+     * collisions into distinct synthetic slots. */
+    for (mi = 0; mi < member_count; mi++) {
+      int slot = 0;
+
+      if (!is_orphan_mv[mi] || !probes[mi].has_vol_num) continue;
+
+      for (;;) {
+        char candidate[64];
+        int clash = 0;
+
+        snprintf(candidate, sizeof candidate, "__rar5_mv__#%d", slot);
+        for (mj = 0; mj < mi; mj++) {
+          if (members[mj].kind == AKIND_RAR &&
+              !strcmp(members[mj].base, candidate) &&
+              members[mj].volume == probes[mi].vol_num) {
+            clash = 1;
+            break;
+          }
+        }
+        if (!clash) {
+          snprintf(members[mi].base, sizeof members[mi].base, "%s", candidate);
+          members[mi].volume = probes[mi].vol_num;
+          members[mi].explicit_part = 1;
+          is_orphan_mv[mi] = 0;
+          break;
+        }
+        slot++;
+      }
+    }
+  }
+
+  free(probes);
+  free(is_orphan_mv);
+  return member_count;
+}
+
+/* Verifies and, if needed, re-sorts a multi-volume RAR5 group using the
+ * exact 0-based volume index stored in each volume's binary HEAD_MAIN.
+ * Handles cases where filenames were numbered out of RAR volume order.
+ * If first_vol_num_out is non-NULL, sets it to the first volume's RAR5
+ * vol_num (or -1 if unknown / not RAR5). */
+static void
+order_rar_group_by_headers(const char *dir, member_t *group_buf, size_t gcount,
+                           const job_t *job, long *first_vol_num_out) {
+  char path[1200];
+  rar_probe_t first_pr;
+  int allow_decrypt = 0;
+  long *vnums = NULL;
+  size_t i, j;
+
+  if (first_vol_num_out) *first_vol_num_out = -1;
+  if (gcount == 0 || group_buf[0].kind != AKIND_RAR) return;
+
+  snprintf(path, sizeof path, "%s/%s", dir, group_buf[0].filename);
+  rar_probe_file(path, job, 0, &first_pr);
+
+  if (!first_pr.is_rar5) return;
+
+  if (first_pr.headers_encrypted) {
+    /* Only pay 1 PBKDF2 call to verify the first volume is really vol 0;
+     * only decrypt every volume's HEAD_MAIN if filenames aren't in order. */
+    if (!job || job->password_count == 0) return;
+    rar_probe_file(path, job, 1, &first_pr);
+    if (!first_pr.has_vol_num) return;
+    if (first_vol_num_out) *first_vol_num_out = first_pr.vol_num;
+    if (first_pr.vol_num == 0 || gcount == 1) return;
+    allow_decrypt = 1;
+  } else {
+    if (!first_pr.has_vol_num) return;
+    if (first_vol_num_out) *first_vol_num_out = first_pr.vol_num;
+    if (gcount == 1) return;
+  }
+
+  if (!(vnums = malloc(gcount * sizeof *vnums))) return;
+  vnums[0] = first_pr.vol_num;
+
+  for (i = 1; i < gcount; i++) {
+    rar_probe_t pr;
+
+    snprintf(path, sizeof path, "%s/%s", dir, group_buf[i].filename);
+    rar_probe_file(path, job, allow_decrypt, &pr);
+    if (!pr.is_rar5 || !pr.has_vol_num) {
+      free(vnums);
+      return;
+    }
+    for (j = 0; j < i; j++) {
+      if (vnums[j] == pr.vol_num) {
+        free(vnums);
+        return; /* duplicate vol_num -- keep filename ordering */
+      }
+    }
+    vnums[i] = pr.vol_num;
+  }
+
+  for (i = 0; i < gcount; i++) group_buf[i].volume = vnums[i];
+  free(vnums);
+
+  qsort(group_buf, gcount, sizeof *group_buf, cmp_member_volume);
+  if (first_vol_num_out) *first_vol_num_out = group_buf[0].volume;
+}
+
 /* Per-group callback for walk_nested_archives(): paths is a NULL-terminated,
  * volume-ordered array (not owned by the callback), gcount its length. */
 typedef void (*nested_group_fn)(const char *dir, const char **paths, size_t gcount, void *ctx);
@@ -546,12 +931,13 @@ typedef void (*nested_group_fn)(const char *dir, const char **paths, size_t gcou
  * for both the dry-run sizing pass (size_group_fn) and the real extraction
  * pass (extract_group_fn). */
 static void
-walk_nested_archives(const char *dir, int depth, const char *job_id, nested_group_fn fn, void *ctx) {
+walk_nested_archives(const char *dir, int depth, const job_t *job, nested_group_fn fn, void *ctx) {
   dirent_info_t *entries = NULL;
   size_t entry_count = 0, ei;
   member_t *members = NULL, *group_buf = NULL;
   int *grouped = NULL;
   size_t member_count = 0;
+  const char *job_id = job ? job->id : "-";
 
   if (depth <= 0) return;
 
@@ -568,19 +954,7 @@ walk_nested_archives(const char *dir, int depth, const char *job_id, nested_grou
     goto recurse;
   }
 
-  for (ei = 0; ei < entry_count; ei++) {
-    archive_id_t c;
-
-    if (entries[ei].is_dir) continue;
-    if (!classify(entries[ei].name, &c)) continue;
-
-    members[member_count].kind = c.kind;
-    snprintf(members[member_count].base, sizeof members[member_count].base, "%s", c.base);
-    members[member_count].volume = c.volume;
-    snprintf(members[member_count].filename, sizeof members[member_count].filename,
-             "%s", entries[ei].name);
-    member_count++;
-  }
+  member_count = collect_and_refine_members(dir, entries, entry_count, job, members);
 
   for (ei = 0; ei < member_count; ei++) {
     size_t gj, gcount = 0;
@@ -597,6 +971,7 @@ walk_nested_archives(const char *dir, int depth, const char *job_id, nested_grou
     }
 
     qsort(group_buf, gcount, sizeof *group_buf, cmp_member_volume);
+    order_rar_group_by_headers(dir, group_buf, gcount, job, NULL);
 
     if (!(paths = calloc(gcount + 1, sizeof *paths))) {
       log_warn("[%s] extract: nested scan: out of memory for %s", job_id, dir);
@@ -637,7 +1012,7 @@ recurse:
     if (entries[ei].is_dir) {
       char child[1200];
       snprintf(child, sizeof child, "%s/%s", dir, entries[ei].name);
-      walk_nested_archives(child, depth - 1, job_id, fn, ctx);
+      walk_nested_archives(child, depth - 1, job, fn, ctx);
     }
   }
 
@@ -722,6 +1097,8 @@ extract_result_t
 extract_job(const job_t *job, const char *src_dir, const char *dest_dir,
             extract_progress_cb progress_cb, void *progress_ctx,
             char *err, size_t err_size) {
+  dirent_info_t *entries = NULL;
+  size_t entry_count = 0;
   member_t *members = NULL, *group_buf = NULL;
   int *grouped = NULL;
   size_t member_count = 0;
@@ -734,33 +1111,34 @@ extract_job(const job_t *job, const char *src_dir, const char *dest_dir,
   pg.cb = progress_cb;
   pg.cb_ctx = progress_ctx;
 
-  if (job->file_count == 0) return EXTRACT_NONE;
+  /* Scan src_dir directly rather than job->files[] so files renamed on disk
+   * by PAR2 de-obfuscation (and obfuscated extensionless RAR files) are
+   * discovered under their true on-disk names across restarts and retries. */
+  if (scan_dir_entries(src_dir, &entries, &entry_count) < 0) {
+    snprintf(err, err_size, "could not read download directory %s: %s", src_dir, strerror(errno));
+    return EXTRACT_FAILED;
+  }
 
-  if (!(members = malloc(job->file_count * sizeof *members)) ||
-      !(group_buf = malloc(job->file_count * sizeof *group_buf)) ||
-      !(grouped = calloc(job->file_count, sizeof *grouped))) {
+  if (entry_count == 0) {
+    free(entries);
+    return EXTRACT_NONE;
+  }
+
+  if (!(members = calloc(entry_count, sizeof *members)) ||
+      !(group_buf = malloc(entry_count * sizeof *group_buf)) ||
+      !(grouped = calloc(entry_count, sizeof *grouped))) {
     snprintf(err, err_size, "out of memory");
     result = EXTRACT_FAILED;
     goto done;
   }
 
-  for (fi = 0; fi < job->file_count; fi++) {
-    archive_id_t c;
-
-    if (!classify(job->files[fi].filename, &c)) continue;
-
-    members[member_count].kind = c.kind;
-    snprintf(members[member_count].base, sizeof members[member_count].base, "%s", c.base);
-    members[member_count].volume = c.volume;
-    snprintf(members[member_count].filename, sizeof members[member_count].filename,
-             "%s", job->files[fi].filename);
-    member_count++;
-  }
+  member_count = collect_and_refine_members(src_dir, entries, entry_count, job, members);
 
   for (fi = 0; fi < member_count; fi++) {
     size_t gj, gcount = 0;
     const char **paths;
     size_t pi;
+    long first_vol_num = -1;
 
     if (grouped[fi]) continue;
 
@@ -772,6 +1150,15 @@ extract_job(const job_t *job, const char *src_dir, const char *dest_dir,
     }
 
     qsort(group_buf, gcount, sizeof *group_buf, cmp_member_volume);
+    order_rar_group_by_headers(src_dir, group_buf, gcount, job, &first_vol_num);
+
+    if (first_vol_num > 0) {
+      snprintf(err, err_size,
+               "incomplete RAR5 archive starting with %s: missing volume 1 (earliest available is volume %ld)",
+               group_buf[0].filename, first_vol_num + 1);
+      result = EXTRACT_FAILED;
+      goto done;
+    }
 
     found_any = 1;
 
@@ -791,8 +1178,7 @@ extract_job(const job_t *job, const char *src_dir, const char *dest_dir,
     }
 
     for (pi = 0; pi < gcount; pi++) {
-      char safe_name[512];
-      char *path = malloc(900);
+      char *path = malloc(1200);
 
       if (!path) {
         for (; pi > 0; pi--) free((void *)paths[pi - 1]);
@@ -802,9 +1188,7 @@ extract_job(const job_t *job, const char *src_dir, const char *dest_dir,
         goto done;
       }
 
-      snprintf(safe_name, sizeof safe_name, "%s", group_buf[pi].filename);
-      path_sanitize_component(safe_name, sizeof safe_name);
-      snprintf(path, 900, "%s/%s", src_dir, safe_name);
+      snprintf(path, 1200, "%s/%s", src_dir, group_buf[pi].filename);
       paths[pi] = path;
     }
 
@@ -866,7 +1250,7 @@ extract_job(const job_t *job, const char *src_dir, const char *dest_dir,
   if (found_any) {
     nested_size_ctx_t size_ctx = { job, 0 };
 
-    walk_nested_archives(dest_dir, NESTED_EXTRACT_MAX_DEPTH, job->id, size_group_fn, &size_ctx);
+    walk_nested_archives(dest_dir, NESTED_EXTRACT_MAX_DEPTH, job, size_group_fn, &size_ctx);
 
     if (size_ctx.total > 0) {
       long long free_bytes = path_free_bytes(dest_dir);
@@ -894,7 +1278,7 @@ extract_job(const job_t *job, const char *src_dir, const char *dest_dir,
 
         extract_ctx.job = job;
         extract_ctx.pg = &nested_pg;
-        walk_nested_archives(dest_dir, NESTED_EXTRACT_MAX_DEPTH, job->id, extract_group_fn, &extract_ctx);
+        walk_nested_archives(dest_dir, NESTED_EXTRACT_MAX_DEPTH, job, extract_group_fn, &extract_ctx);
 
         if (extract_ctx.failed) {
           snprintf(err, err_size, "%s", extract_ctx.err);
@@ -908,6 +1292,7 @@ extract_job(const job_t *job, const char *src_dir, const char *dest_dir,
   result = found_any ? EXTRACT_OK : EXTRACT_NONE;
 
 done:
+  free(entries);
   free(members);
   free(group_buf);
   free(grouped);

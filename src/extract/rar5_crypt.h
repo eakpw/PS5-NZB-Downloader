@@ -34,3 +34,10 @@ int rar5_open_encrypted(struct archive *a, const job_t *job, const char **volume
  * session (safe to call with ctx == NULL, e.g. when the archive being
  * opened never turned out to be header-encrypted in the first place). */
 void rar5_stream_free(void *ctx);
+
+/* Decrypts HEAD_MAIN of an encrypted-header RAR5 volume using
+ * job->passwords[] to inspect its MHFL_VOLUME / MHFL_VOLNUMBER fields.
+ * Returns 1 on success (setting *is_multivolume and 0-based *vol_num),
+ * 0 if not an encrypted RAR5 archive or no configured password matched. */
+int rar5_probe_encrypted_volume(const char *path, const job_t *job,
+                                int *is_multivolume, long *vol_num);

@@ -78,6 +78,17 @@ void par2_set_free(par2_set_t *set);
  * .par2 files themselves, or an .nfo/sample file). */
 const par2_file_t *par2_find_file(const par2_set_t *set, const char *filename);
 
+/* Computes the PAR2 16KB MD5 (MD5 of the first min(16384, size) bytes) of
+ * path into out_hash[16] and optionally stores the file's byte size in
+ * *out_size. Returns 0 on success, -1 on I/O error. */
+int par2_compute_hash16k(const char *path, unsigned char out_hash[16], long long *out_size);
+
+/* Matches obfuscated/renamed files in dir against set's FileDesc hash_16k
+ * entries and renames them in place to their sanitized PAR2-declared
+ * filenames so verification, repair, and multi-volume archive extraction
+ * see the true names. Returns the number of files renamed (>= 0). */
+int par2_deobfuscate_dir(const par2_set_t *set, const char *dir, const char *job_id);
+
 typedef enum {
   PAR2_VERIFY_OK,       /* whole-file MD5 matched -- definitely good */
   PAR2_VERIFY_DAMAGED,  /* mismatched, and block-level detail was available -- see report */

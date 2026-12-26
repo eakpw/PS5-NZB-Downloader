@@ -921,3 +921,97 @@ rar5_stream_free(void *ctx_) {
   free(ctx->vols);
   free(ctx);
 }
+
+int
+rar5_probe_encrypted_volume(const char *path, const job_t *job,
+                            int *is_multivolume, long *vol_num) {
+  FILE *f;
+  unsigned char sig[RAR5_SIG_LEN], pre[7], body[128];
+  unsigned char archive_salt[SIZE_SALT50], stored_pswcheck[SIZE_PSWCHECK];
+  unsigned char key[32], computed_pswcheck[SIZE_PSWCHECK];
+  size_t pos, size_bytes, bp, pi;
+  uint64_t block_size, btype, bflags, crypt_ver, enc_flags;
+  unsigned lg2count;
+  int has_pswcheck = 0, found = 0;
+  long first_header_pos;
+  unsigned char *pt = NULL;
+  size_t pt_len = 0;
+  int crc_ok = 0;
+  char err[128];
+
+  if (!path || !job || job->password_count == 0) return 0;
+  if (!(f = fopen(path, "rb"))) return 0;
+
+  if (fread(sig, 1, RAR5_SIG_LEN, f) != RAR5_SIG_LEN || memcmp(sig, RAR5_SIG, RAR5_SIG_LEN)) goto done;
+  if (fread(pre, 1, 7, f) != 7) goto done;
+
+  pos = 4;
+  block_size = get_vint(pre, 7, &pos);
+  size_bytes = pos - 4;
+  if (block_size == 0 || size_bytes == 0 || block_size > sizeof body) goto done;
+  {
+    size_t have = 7 - (4 + size_bytes);
+    memcpy(body, pre + 4 + size_bytes, have);
+    if (block_size > have && fread(body + have, 1, (size_t)block_size - have, f) != (size_t)block_size - have) goto done;
+  }
+
+  bp = 0;
+  btype = get_vint(body, (size_t)block_size, &bp);
+  bflags = get_vint(body, (size_t)block_size, &bp);
+  if (btype != HEAD_CRYPT) goto done;
+  if (bflags & HFL_EXTRA) get_vint(body, (size_t)block_size, &bp);
+  if (bflags & HFL_DATA) get_vint(body, (size_t)block_size, &bp);
+
+  crypt_ver = get_vint(body, (size_t)block_size, &bp);
+  enc_flags = get_vint(body, (size_t)block_size, &bp);
+  if (crypt_ver != CRYPT_VERSION || bp >= (size_t)block_size) goto done;
+  lg2count = body[bp++];
+  if (lg2count > CRYPT5_KDF_LG2_COUNT_MAX || bp + SIZE_SALT50 > (size_t)block_size) goto done;
+  memcpy(archive_salt, body + bp, SIZE_SALT50);
+  bp += SIZE_SALT50;
+  if (enc_flags & CHFL_CRYPT_PSWCHECK) {
+    if (bp + SIZE_PSWCHECK + SIZE_PSWCHECK_CSUM > (size_t)block_size) goto done;
+    memcpy(stored_pswcheck, body + bp, SIZE_PSWCHECK);
+    has_pswcheck = 1;
+  }
+
+  first_header_pos = ftell(f);
+  if (first_header_pos < 0) goto done;
+
+  for (pi = 0; pi < job->password_count; pi++) {
+    derive_key(job->passwords[pi], archive_salt, lg2count, key, has_pswcheck ? computed_pswcheck : NULL);
+    if (has_pswcheck && memcmp(computed_pswcheck, stored_pswcheck, SIZE_PSWCHECK) != 0) continue;
+
+    if (fseek(f, first_header_pos, SEEK_SET) != 0) break;
+    free(pt); pt = NULL;
+    if (read_and_decrypt_header(f, key, &pt, &pt_len, &crc_ok, err, sizeof err) != 0) continue;
+    if (!crc_ok) continue;
+
+    /* Parse decrypted HEAD_MAIN: CRC(4) + size(vint) + type(vint) + flags(vint) + [extra] + [data] + archive_flags(vint) + [vol_number(vint)]. */
+    {
+      size_t p = 4;
+      uint64_t htype, hflags, aflags, vnum = 0;
+
+      (void)get_vint(pt, pt_len, &p); /* header_size */
+      htype = get_vint(pt, pt_len, &p);
+      hflags = get_vint(pt, pt_len, &p);
+      if (htype != HEAD_MAIN) continue;
+      if (hflags & HFL_EXTRA) (void)get_vint(pt, pt_len, &p);
+      if (hflags & HFL_DATA) (void)get_vint(pt, pt_len, &p);
+      if (p >= pt_len) continue;
+      aflags = get_vint(pt, pt_len, &p);
+      if ((aflags & 0x0001) && (aflags & 0x0002) && p < pt_len) {
+        vnum = get_vint(pt, pt_len, &p);
+      }
+      if (is_multivolume) *is_multivolume = (aflags & 0x0001) ? 1 : 0;
+      if (vol_num) *vol_num = (long)vnum;
+      found = 1;
+      break;
+    }
+  }
+
+done:
+  free(pt);
+  fclose(f);
+  return found;
+}

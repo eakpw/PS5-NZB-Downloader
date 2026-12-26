@@ -11,6 +11,7 @@
 #include <openssl/evp.h>
 
 #include "../log/log.h"
+#include "../storage/paths.h"
 #include "../util/crc32.h"
 #include "par2.h"
 #include "rs.h"
@@ -368,6 +369,18 @@ finalize_layout(par2_set_t *set) {
   set->main_recoverable_count = 0;
 }
 
+static int
+file_has_par2_magic(const char *path) {
+  FILE *f;
+  unsigned char magic[8];
+  size_t n;
+
+  if (!(f = fopen(path, "rb"))) return 0;
+  n = fread(magic, 1, sizeof magic, f);
+  fclose(f);
+  return n == sizeof magic && !memcmp(magic, PACKET_MAGIC, sizeof magic);
+}
+
 par2_set_t *
 par2_scan_dir(const char *dir) {
   par2_set_t *set;
@@ -384,11 +397,17 @@ par2_scan_dir(const char *dir) {
 
   while ((ent = readdir(d))) {
     char full[900];
+    struct stat st;
     size_t len = strlen(ent->d_name);
+    int is_par2_ext;
 
-    if (len < 5 || strcasecmp(ent->d_name + len - 5, ".par2") != 0) continue;
-
+    if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
     snprintf(full, sizeof full, "%s/%s", dir, ent->d_name);
+    if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+
+    is_par2_ext = (len >= 5 && strcasecmp(ent->d_name + len - 5, ".par2") == 0);
+    if (!is_par2_ext && !file_has_par2_magic(full)) continue;
+
     parse_par2_file(set, full);
   }
 
@@ -425,6 +444,153 @@ par2_find_file(const par2_set_t *set, const char *filename) {
   }
 
   return NULL;
+}
+
+int
+par2_compute_hash16k(const char *path, unsigned char out_hash[16], long long *out_size) {
+  FILE *f;
+  struct stat st;
+  unsigned char buf[16384];
+  size_t n;
+
+  if (!(f = fopen(path, "rb"))) return -1;
+  if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
+    fclose(f);
+    return -1;
+  }
+  n = fread(buf, 1, sizeof buf, f);
+  if (ferror(f)) {
+    fclose(f);
+    return -1;
+  }
+  fclose(f);
+
+  md5_of_two(buf, n, NULL, 0, out_hash);
+  if (out_size) *out_size = (long long)st.st_size;
+  return 0;
+}
+
+int
+par2_deobfuscate_dir(const par2_set_t *set, const char *dir, const char *job_id) {
+  DIR *d;
+  struct dirent *ent;
+  char (*names)[512] = NULL;
+  size_t name_count = 0, name_cap = 0, ni, fi;
+  int *claimed = NULL;
+  int *used_entry = NULL;
+  size_t claimed_count = 0;
+  int renamed = 0;
+
+  if (!set || set->file_count == 0) return 0;
+
+  if (!(claimed = calloc(set->file_count, sizeof *claimed))) return 0;
+
+  /* Snapshot regular files in dir upfront so rename() never disturbs readdir(). */
+  if (!(d = opendir(dir))) {
+    free(claimed);
+    return 0;
+  }
+  while ((ent = readdir(d))) {
+    char full[900];
+    struct stat st;
+
+    if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+    snprintf(full, sizeof full, "%s/%s", dir, ent->d_name);
+    if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+
+    if (name_count == name_cap) {
+      size_t new_cap = name_cap ? name_cap * 2 : 32;
+      char (*grown)[512] = realloc(names, new_cap * sizeof *grown);
+      if (!grown) break;
+      names = grown;
+      name_cap = new_cap;
+    }
+    snprintf(names[name_count++], sizeof names[0], "%s", ent->d_name);
+  }
+  closedir(d);
+
+  if (name_count == 0 || !(used_entry = calloc(name_count, sizeof *used_entry))) {
+    free(names);
+    free(claimed);
+    return 0;
+  }
+
+  /* Pass 1: mark every PAR2 file that already exists under its expected name. */
+  for (fi = 0; fi < set->file_count; fi++) {
+    char safe_target[512];
+
+    snprintf(safe_target, sizeof safe_target, "%s", set->files[fi].name);
+    path_sanitize_component(safe_target, sizeof safe_target);
+
+    for (ni = 0; ni < name_count; ni++) {
+      if (!used_entry[ni] && !strcmp(names[ni], safe_target)) {
+        claimed[fi] = 1;
+        used_entry[ni] = 1;
+        claimed_count++;
+        break;
+      }
+    }
+  }
+
+  /* Fast path: every PAR2 file is already properly named on disk. */
+  if (claimed_count == set->file_count) {
+    free(used_entry);
+    free(names);
+    free(claimed);
+    return 0;
+  }
+
+  /* Pass 2: match remaining files in dir by their 16KB MD5 (hash_16k). */
+  for (ni = 0; ni < name_count; ni++) {
+    char src_path[900], safe_target[512], dst_path[900];
+    unsigned char h16k[16];
+    long long fsize = 0;
+    size_t len = strlen(names[ni]);
+    int best = -1;
+    struct stat st;
+
+    if (used_entry[ni]) continue;
+    if (len >= 5 && strcasecmp(names[ni] + len - 5, ".par2") == 0) continue;
+
+    snprintf(src_path, sizeof src_path, "%s/%s", dir, names[ni]);
+    if (file_has_par2_magic(src_path)) continue;
+    if (par2_compute_hash16k(src_path, h16k, &fsize) < 0) continue;
+
+    for (fi = 0; fi < set->file_count; fi++) {
+      if (claimed[fi]) continue;
+      if (memcmp(set->files[fi].hash_16k, h16k, 16) != 0) continue;
+      if (best < 0 || set->files[fi].length == fsize) {
+        best = (int)fi;
+        if (set->files[fi].length == fsize) break;
+      }
+    }
+    if (best < 0) continue;
+
+    snprintf(safe_target, sizeof safe_target, "%s", set->files[best].name);
+    path_sanitize_component(safe_target, sizeof safe_target);
+    snprintf(dst_path, sizeof dst_path, "%s/%s", dir, safe_target);
+
+    if (!strcmp(src_path, dst_path)) {
+      claimed[best] = 1;
+      used_entry[ni] = 1;
+      continue;
+    }
+    if (stat(dst_path, &st) == 0) continue; /* never clobber an existing file */
+
+    if (rename(src_path, dst_path) == 0) {
+      claimed[best] = 1;
+      used_entry[ni] = 1;
+      renamed++;
+      log_info("[%s] par2: de-obfuscated %s -> %s", job_id ? job_id : "-", names[ni], safe_target);
+    } else {
+      log_warn("[%s] par2: rename(%s, %s): %s", job_id ? job_id : "-", src_path, dst_path, strerror(errno));
+    }
+  }
+
+  free(used_entry);
+  free(names);
+  free(claimed);
+  return renamed;
 }
 
 /* Returns nonzero if the callback asked us to abort. */

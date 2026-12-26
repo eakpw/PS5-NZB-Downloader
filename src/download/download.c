@@ -764,12 +764,24 @@ par2_verify_job(job_t *job, char *err, size_t err_size) {
   queue_save_job(g_app.queue, job);
   queue_unlock();
 
+  /* Match obfuscated/renamed files on disk against PAR2 hash_16k entries
+   * before verifying so verification, repair, and extraction all see the
+   * true filenames. */
+  par2_deobfuscate_dir(set, temp_dir, job->id);
+
   /* Known upfront (sum of every covered file's PAR2-declared length) so
    * the very first file's progress reports a meaningful percentage
    * rather than climbing from an unknown total. */
-  for (fi = 0; fi < job->file_count; fi++) {
-    const par2_file_t *pf = par2_find_file(set, job->files[fi].filename);
-    if (pf) pg.total += pf->length;
+  for (fi = 0; fi < set->file_count; fi++) {
+    const par2_file_t *pf = &set->files[fi];
+    char safe_name[512], path[900];
+    struct stat st;
+
+    snprintf(safe_name, sizeof safe_name, "%s", pf->name);
+    path_sanitize_component(safe_name, sizeof safe_name);
+    snprintf(path, sizeof path, "%s/%s", temp_dir, safe_name);
+
+    if (pf->in_recovery_set || stat(path, &st) == 0) pg.total += pf->length;
   }
 
   pg.cb = verify_progress_update;
@@ -780,49 +792,53 @@ par2_verify_job(job_t *job, char *err, size_t err_size) {
   g_app.verify_bytes_total = pg.total;
   verify_unlock();
 
-  for (fi = 0; fi < job->file_count && ok; fi++) {
-    const job_file_t *jf = &job->files[fi];
-    const par2_file_t *pf;
-    char path[900];
+  for (fi = 0; fi < set->file_count && ok; fi++) {
+    const par2_file_t *pf = &set->files[fi];
+    char safe_name[512], path[900];
+    struct stat st;
     par2_verify_report_t report;
 
-    if (!(pf = par2_find_file(set, jf->filename))) continue; /* not covered by the recovery set -- fine */
+    snprintf(safe_name, sizeof safe_name, "%s", pf->name);
+    path_sanitize_component(safe_name, sizeof safe_name);
+    snprintf(path, sizeof path, "%s/%s", temp_dir, safe_name);
 
-    job_file_path(job, jf, path, sizeof path);
+    if (stat(path, &st) != 0) {
+      if (!pf->in_recovery_set) continue; /* optional non-recovery file not present */
+      ok = 0;
+      snprintf(err, err_size, "PAR2 verify: %s: file missing", pf->name);
+      break;
+    }
 
     /* Shrink-only fixup: a file from before pre-sizing was removed can
      * still carry a zero-padded tail past its true content, and a
      * resumed job (which skips already-downloaded segments) wouldn't
      * otherwise rewrite it. Trim to PAR2's declared length -- never grow,
      * a file genuinely shorter than that is real missing content. */
-    {
-      struct stat st;
-      if (stat(path, &st) == 0 && pf->length > 0 && st.st_size > pf->length) {
-        if (truncate(path, pf->length) != 0) {
-          log_warn("[%s] download: truncate(%s, %lld): %s",
-                    job->id, path, pf->length, strerror(errno));
-        }
+    if (pf->length > 0 && st.st_size > pf->length) {
+      if (truncate(path, pf->length) != 0) {
+        log_warn("[%s] download: truncate(%s, %lld): %s",
+                  job->id, path, pf->length, strerror(errno));
       }
     }
 
     if (par2_verify_file(set, pf, path, &pg, &report) < 0) {
-      snprintf(err, err_size, "PAR2 verify: could not read %s", jf->filename);
+      snprintf(err, err_size, "PAR2 verify: could not read %s", pf->name);
       ok = 0;
       break;
     }
 
     if (report.result == PAR2_VERIFY_OK) {
-      log_debug("[%s] download: %s: PAR2 verify OK", job->id, jf->filename);
+      log_debug("[%s] download: %s: PAR2 verify OK", job->id, pf->name);
       continue;
     }
 
     ok = 0;
     if (report.result == PAR2_VERIFY_DAMAGED) {
       snprintf(err, err_size, "PAR2 verify: %s: %zu of %zu blocks corrupt/missing",
-               jf->filename, report.bad_blocks, report.block_count);
+               pf->name, report.bad_blocks, report.block_count);
     } else {
       snprintf(err, err_size, "PAR2 verify: %s: content does not match (no block-level detail available)",
-               jf->filename);
+               pf->name);
     }
   }
 
@@ -878,14 +894,20 @@ par2_repair_job(job_t *job, char *err, size_t err_size) {
     return 0;
   }
 
-  if (!(files = calloc(job->file_count, sizeof *files))) {
+  par2_deobfuscate_dir(set, temp_dir, job->id);
+
+  if (!(files = calloc(set->file_count, sizeof *files))) {
     par2_set_free(set);
     snprintf(err, err_size, "PAR2 repair: out of memory");
     return 0;
   }
-  for (fi = 0; fi < job->file_count; fi++) {
-    snprintf(files[fi].name, sizeof files[fi].name, "%s", job->files[fi].filename);
-    job_file_path(job, &job->files[fi], files[fi].path, sizeof files[fi].path);
+  for (fi = 0; fi < set->file_count; fi++) {
+    char safe_name[512];
+
+    snprintf(files[fi].name, sizeof files[fi].name, "%s", set->files[fi].name);
+    snprintf(safe_name, sizeof safe_name, "%s", set->files[fi].name);
+    path_sanitize_component(safe_name, sizeof safe_name);
+    snprintf(files[fi].path, sizeof files[fi].path, "%s/%s", temp_dir, safe_name);
   }
 
   queue_lock();
@@ -896,9 +918,8 @@ par2_repair_job(job_t *job, char *err, size_t err_size) {
   /* Rough progress total -- repair also reads present blocks and recovery
    * slice data, not just the missing content, but it's still a meaningful
    * "it's working" signal. */
-  for (fi = 0; fi < job->file_count; fi++) {
-    const par2_file_t *pf = par2_find_file(set, job->files[fi].filename);
-    if (pf) pg.total += pf->length;
+  for (fi = 0; fi < set->file_count; fi++) {
+    if (set->files[fi].in_recovery_set) pg.total += set->files[fi].length;
   }
 
   pg.cb = repair_progress_update;
@@ -909,7 +930,7 @@ par2_repair_job(job_t *job, char *err, size_t err_size) {
   g_app.repair_bytes_total = pg.total;
   repair_unlock();
 
-  ok = par2_repair_set(set, files, job->file_count, &pg, err, err_size) == 0;
+  ok = par2_repair_set(set, files, set->file_count, &pg, err, err_size) == 0;
 
   repair_lock();
   g_app.repair_job_id[0] = 0;
@@ -1270,38 +1291,69 @@ finalize_job(job_t *job, char *err, size_t err_size) {
    * download/verify totals showed (100%, since those are already done)
    * with no visible progress until the whole copy finished. */
   {
-    size_t fi;
+    DIR *d;
+    struct dirent *ent;
+    char (*names)[512] = NULL;
+    size_t name_count = 0, name_cap = 0, ni;
     long long total = 0, done = 0;
     int ok = 1;
 
-    for (fi = 0; fi < job->file_count; fi++) {
-      if (!is_sidecar_file(job->files[fi].filename)) total += job->files[fi].bytes;
+    if ((d = opendir(temp_dir))) {
+      while ((ent = readdir(d))) {
+        char src[900];
+        struct stat st;
+
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+        if (is_sidecar_file(ent->d_name)) continue;
+
+        snprintf(src, sizeof src, "%s/%s", temp_dir, ent->d_name);
+        if (stat(src, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+
+        /* Skip obfuscated PAR2 files (no .par2 extension, but PAR2 magic). */
+        {
+          FILE *pf = fopen(src, "rb");
+          unsigned char magic[8];
+          int is_par2 = pf && fread(magic, 1, sizeof magic, pf) == sizeof magic &&
+                        !memcmp(magic, "PAR2\0PKT", 8);
+          if (pf) fclose(pf);
+          if (is_par2) continue;
+        }
+
+        if (name_count == name_cap) {
+          size_t new_cap = name_cap ? name_cap * 2 : 16;
+          char (*grown)[512] = realloc(names, new_cap * sizeof *grown);
+          if (!grown) { ok = 0; snprintf(err, err_size, "out of memory"); break; }
+          names = grown;
+          name_cap = new_cap;
+        }
+        snprintf(names[name_count++], sizeof names[0], "%s", ent->d_name);
+        total += (long long)st.st_size;
+      }
+      closedir(d);
     }
+
     extract_lock();
     g_app.extract_bytes_total = total;
     extract_unlock();
 
-    if (mkdir_p(dest_dir, 0755) < 0) {
+    if (ok && mkdir_p(dest_dir, 0755) < 0) {
       snprintf(err, err_size, "could not create output directory %s", dest_dir);
       ok = 0;
     }
 
-    for (fi = 0; ok && fi < job->file_count; fi++) {
-      const job_file_t *jf = &job->files[fi];
-      char src[900], safe_name[512], dst[1200];
+    for (ni = 0; ok && ni < name_count; ni++) {
+      char src[900], dst[1200];
 
-      if (is_sidecar_file(jf->filename)) continue; /* .par2/archive parts stay in temp_dir, not the real output */
-
-      job_file_path(job, jf, src, sizeof src);
-      snprintf(safe_name, sizeof safe_name, "%s", jf->filename);
-      path_sanitize_component(safe_name, sizeof safe_name);
-      snprintf(dst, sizeof dst, "%s/%s", dest_dir, safe_name);
+      snprintf(src, sizeof src, "%s/%s", temp_dir, names[ni]);
+      snprintf(dst, sizeof dst, "%s/%s", dest_dir, names[ni]);
 
       if (move_file(src, dst, &done, total, extract_progress_update, job) < 0) {
-        snprintf(err, err_size, "could not move %s to the output directory", jf->filename);
+        snprintf(err, err_size, "could not move %s to the output directory", names[ni]);
         ok = 0;
       }
     }
+
+    free(names);
 
     extract_lock();
     g_app.extract_job_id[0] = 0;
