@@ -57,24 +57,27 @@ api_status_get(struct MHD_Connection *conn) {
   queue_unlock();
 
   pthread_mutex_lock(&g_app.stats_mu);
-  if (g_app.last_poll_time_ms == 0) {
-    /* First sample ever -- nothing to diff against yet. */
-    g_app.last_poll_bytes = g_app.total_bytes;
-    g_app.last_poll_time_ms = now_ms;
-    g_app.last_speed = 0;
-  } else {
-    long long dt_ms = now_ms - g_app.last_poll_time_ms;
-
-    /* Only advance the snapshot once ~1s has elapsed -- see app_state.h's
-     * stats_mu comment for why multiple pollers need this gate. */
-    if (dt_ms >= 1000) {
-      unsigned long dbytes = g_app.total_bytes - g_app.last_poll_bytes;
-      g_app.last_speed = (unsigned long)((dbytes * 1000ULL) / (unsigned long long)dt_ms);
-      g_app.last_poll_bytes = g_app.total_bytes;
+  {
+    unsigned long cur_bytes = __atomic_load_n(&g_app.total_bytes, __ATOMIC_RELAXED);
+    if (g_app.last_poll_time_ms == 0) {
+      /* First sample ever -- nothing to diff against yet. */
+      g_app.last_poll_bytes = cur_bytes;
       g_app.last_poll_time_ms = now_ms;
+      g_app.last_speed = 0;
+    } else {
+      long long dt_ms = now_ms - g_app.last_poll_time_ms;
+
+      /* Only advance the snapshot once ~1s has elapsed -- see app_state.h's
+       * stats_mu comment for why multiple pollers need this gate. */
+      if (dt_ms >= 1000) {
+        unsigned long dbytes = cur_bytes - g_app.last_poll_bytes;
+        g_app.last_speed = (unsigned long)((dbytes * 1000ULL) / (unsigned long long)dt_ms);
+        g_app.last_poll_bytes = cur_bytes;
+        g_app.last_poll_time_ms = now_ms;
+      }
     }
+    speed = g_app.last_speed;
   }
-  speed = g_app.last_speed;
   pthread_mutex_unlock(&g_app.stats_mu);
 
   pool_lock();

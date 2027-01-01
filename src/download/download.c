@@ -34,6 +34,7 @@
 #include "../web/app_state.h"
 #include "../yenc/yenc.h"
 #include "download.h"
+#include "write_cache.h"
 
 #define DL_CHECKPOINT_INTERVAL 25       /* persist job state every N segments completed, subject to... */
 #define DL_CHECKPOINT_MIN_INTERVAL_MS 2000  /* ...at least this long since the last one -- see segment_done_cb() */
@@ -122,31 +123,41 @@ typedef struct {
 } job_dl_state_t;
 
 /* One per job_file_t, shared by every segment_ctx_t for that file for one
- * download_segments() call. fd opens lazily on the first segment to
- * actually start, not at dispatch time -- opening per-segment caused
- * EMFILE with hundreds/thousands of segments in flight and no
- * backpressure. */
+ * download_segments() call. When wc is active, write_cache owns the file
+ * descriptor and opens/closes it on the dedicated writer thread; when wc is
+ * NULL (write_cache_mb == 0), fd opens lazily under mu. */
 typedef struct {
   pthread_mutex_t mu;
   int             fd;
   int             open_failed;
   int             remaining;
+  size_t          file_idx;
+  write_cache_t  *wc;
 } file_dl_t;
 
 /* Decrements fs->remaining for one finished (or never-successfully-
- * dispatched) segment and closes fs->fd once every segment counted in
- * remaining has been accounted for. See file_dl_t comment. */
+ * dispatched) segment and closes fs->fd (or signals write_cache_file_done)
+ * once every segment counted in remaining has been accounted for. */
 static void
 file_dl_release(file_dl_t *fs) {
+  int done = 0;
+
   pthread_mutex_lock(&fs->mu);
-  if (--fs->remaining == 0 && fs->fd >= 0) {
-    close(fs->fd);
-    fs->fd = -1;
+  if (--fs->remaining == 0) {
+    done = 1;
+    if (fs->fd >= 0) {
+      close(fs->fd);
+      fs->fd = -1;
+    }
   }
   pthread_mutex_unlock(&fs->mu);
+
+  if (done && fs->wc) write_cache_file_done(fs->wc, fs->file_idx);
 }
 
-#define SEG_WBUF_SIZE 65536
+#define SEG_MAX_INMEM_BUF   (8 * 1024 * 1024) /* decode normal segments whole in RAM */
+#define SEG_STREAM_BUF_SIZE (1 * 1024 * 1024) /* fallback streaming chunk for rare >8 MiB single-part articles */
+#define SEG_LINE_SLACK      256               /* tail room so final yEnc line decodes directly into wbuf */
 
 /* Where a segment's article body is in its own yEnc framing, tracked
  * across the whole streamed sequence of body_line_cb() calls for that
@@ -159,9 +170,8 @@ typedef enum {
 } yenc_state_t;
 
 /* One per in-flight segment fetch. offset/budget are this segment's
- * decoded byte range within its file_dl_t's fd -- unknown until the
- * article's own =ybegin/=ypart lines are parsed, see
- * resolve_segment_range(). */
+ * decoded byte range within its file -- unknown until the article's own
+ * =ybegin/=ypart lines are parsed, see resolve_segment_range(). */
 typedef struct {
   job_dl_state_t  *st;
   job_t           *job;
@@ -172,26 +182,26 @@ typedef struct {
   yenc_state_t     yenc_state;
   long             ybegin_size;      /* =ybegin's size= -- only meaningful for a single-part article (no =ypart) */
   int              have_ybegin_size;
-  unsigned long    crc;              /* running CRC32 of decoded bytes so far, see util/crc32.h */
+  unsigned long    crc;              /* CRC32 of decoded bytes (computed once at segment end unless streaming_mode) */
   uint32_t         expected_crc;     /* =yend's pcrc32= (preferred) or crc32= */
   int              have_expected_crc;
   int              yenc_failed;      /* malformed/missing yEnc framing */
 
-  long             offset;       /* this segment's start position in fs->fd -- set by resolve_segment_range() */
-  long             budget;       /* decoded byte count this segment is allowed to write -- ditto */
-  long             written;      /* bytes actually flushed to fs->fd so far, <= budget */
-  int              range_resolved; /* true once offset/budget/fs->fd are resolved -- see resolve_segment_range() */
+  long             offset;           /* this segment's start position in file -- set by resolve_segment_range() */
+  long             budget;           /* decoded byte count this segment is allowed to write -- ditto */
+  long             written;          /* bytes already flushed/submitted so far, <= budget */
+  int              range_resolved;   /* true once offset/budget/wbuf are resolved */
   int              budget_warned;
   int              write_failed;
 
-  /* Write-coalescing buffer: one pwrite() per SEG_WBUF_SIZE instead of a
-   * syscall per ~128-byte yEnc line, which otherwise drops real-hardware
-   * throughput from ~30Mbit to ~100Kbit. Allocated lazily once the
-   * segment's range resolves (freed in segment_done_cb()) -- a large job
-   * dispatches every segment up front, so eager allocation would mean
-   * thousands of not-yet-running segments each holding a 64KB buffer. */
+  /* Full-segment decode buffer (allocated lazily in resolve_segment_range()
+   * and handed off zero-copy to write_cache_submit() in segment_done_cb()
+   * once CRC32 passes). For rare single-part articles > SEG_MAX_INMEM_BUF,
+   * streaming_mode=1 falls back to 1 MiB chunk flushes. */
   unsigned char   *wbuf;
   size_t           wbuf_len;
+  size_t           wbuf_cap;
+  int              streaming_mode;
 } segment_ctx_t;
 
 static void
@@ -295,18 +305,74 @@ job_file_path(const job_t *job, const job_file_t *jf, char *out, size_t out_size
   snprintf(out, out_size, "%s/%s", dir, safe_name);
 }
 
-/* Flushes sc->wbuf (if non-empty) via one pwrite() at sc->offset+sc->written
- * and resets it. Safe to call with an empty buffer. */
+static int
+dl_pwrite_all(int fd, const unsigned char *buf, size_t len, off_t off) {
+  size_t done = 0;
+
+  while (done < len) {
+    ssize_t n = pwrite(fd, buf + done, len - done, off + (off_t)done);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    if (n == 0) {
+      errno = EIO;
+      return -1;
+    }
+    done += (size_t)n;
+  }
+  return 0;
+}
+
+/* Flushes sc->wbuf (if non-empty) either into the async RAM write cache or
+ * directly via pwrite() at sc->offset + sc->written. Safe to call when empty. */
 static void
 segment_flush(segment_ctx_t *sc) {
   if (sc->wbuf_len == 0) return;
 
-  if (sc->write_failed || sc->fs->open_failed || sc->fs->fd < 0) {
+  if (sc->write_failed || sc->fs->open_failed || !sc->wbuf) {
     sc->wbuf_len = 0;
     return;
   }
 
-  if (pwrite(sc->fs->fd, sc->wbuf, sc->wbuf_len, sc->offset + sc->written) != (ssize_t)sc->wbuf_len) {
+  if (sc->fs->wc) {
+    unsigned char *handoff = sc->wbuf;
+    size_t len = sc->wbuf_len;
+    off_t off = (off_t)(sc->offset + sc->written);
+
+    if (sc->streaming_mode) {
+      /* Streaming mode keeps sc->wbuf for subsequent chunks; copy this 1 MiB
+       * chunk for zero-stall async handoff. */
+      handoff = malloc(len);
+      if (!handoff) {
+        log_error("[%s] download: segment %s: out of memory for cache chunk",
+                  sc->job->id, sc->seg->message_id);
+        sc->write_failed = 1;
+        sc->wbuf_len = 0;
+        return;
+      }
+      memcpy(handoff, sc->wbuf, len);
+    } else {
+      sc->wbuf = NULL; /* zero-copy ownership transfer to write_cache */
+    }
+
+    if (write_cache_submit(sc->fs->wc, sc->fs->file_idx, off, handoff, len) < 0) {
+      sc->write_failed = 1;
+      sc->wbuf_len = 0;
+      return;
+    }
+
+    sc->written += (long)len;
+    sc->wbuf_len = 0;
+    return;
+  }
+
+  if (sc->fs->fd < 0) {
+    sc->wbuf_len = 0;
+    return;
+  }
+
+  if (dl_pwrite_all(sc->fs->fd, sc->wbuf, sc->wbuf_len, (off_t)(sc->offset + sc->written)) < 0) {
     log_error("[%s] download: segment %s: pwrite failed: %s",
               sc->job->id, sc->seg->message_id, strerror(errno));
     sc->write_failed = 1;
@@ -319,15 +385,14 @@ segment_flush(segment_ctx_t *sc) {
   sc->wbuf_len = 0;
 }
 
-/* Buffers decoded data for sc, flushing to disk (segment_flush()) whenever
- * wbuf fills. Clamped to sc->budget so a malformed/lying article's decoded
- * content can't spill into the next segment's slot. */
+/* Fallback append path used for streaming_mode (>8 MiB single-part articles)
+ * or unusually long lines near the tail of a segment. Clamped to sc->budget. */
 static void
 buffer_append(segment_ctx_t *sc, const void *data, size_t len) {
   const unsigned char *p = data;
   long remaining_budget;
 
-  if (sc->write_failed || sc->fs->open_failed || sc->fs->fd < 0 || !sc->wbuf) return;
+  if (sc->write_failed || sc->fs->open_failed || !sc->wbuf) return;
 
   remaining_budget = sc->budget - sc->written - (long)sc->wbuf_len;
   if ((long)len > remaining_budget) {
@@ -340,33 +405,58 @@ buffer_append(segment_ctx_t *sc, const void *data, size_t len) {
   }
 
   while (len > 0) {
-    size_t space = SEG_WBUF_SIZE - sc->wbuf_len;
+    size_t space = sc->wbuf_cap - sc->wbuf_len;
     size_t take = len < space ? len : space;
+
+    if (take == 0) {
+      if (sc->streaming_mode) {
+        segment_flush(sc);
+        if (sc->write_failed) return;
+        continue;
+      }
+      break;
+    }
 
     memcpy(sc->wbuf + sc->wbuf_len, p, take);
     sc->wbuf_len += take;
     p += take;
     len -= take;
 
-    if (sc->wbuf_len == SEG_WBUF_SIZE) segment_flush(sc);
+    if (sc->streaming_mode && sc->wbuf_len == sc->wbuf_cap) segment_flush(sc);
   }
 }
 
 /* Called once a segment's placement in the final file is known (from
  * "=ypart begin=/end=", or offset 0 for a single-part article). Allocates
- * the write buffer and ensures the shared file is open. Takes fs->mu once
- * per segment, not per line -- same per-chunk lock/syscall overhead
- * nntp_conn.c's read buffer avoids on the read side. */
+ * the segment decode buffer (full segment in RAM for normal <=8 MiB parts)
+ * and, when write_cache is disabled, lazily opens the shared fd. */
 static void
 resolve_segment_range(segment_ctx_t *sc, long offset, long budget) {
   sc->offset = offset;
   sc->budget = budget > 0 ? budget : 0;
   sc->range_resolved = 1;
 
-  if (!(sc->wbuf = malloc(SEG_WBUF_SIZE))) {
-    log_error("[%s] download: segment %s: out of memory for write buffer",
-              sc->job->id, sc->seg->message_id);
+  if (sc->budget <= SEG_MAX_INMEM_BUF) {
+    sc->streaming_mode = 0;
+    sc->wbuf_cap = (size_t)sc->budget + SEG_LINE_SLACK;
+  } else {
+    sc->streaming_mode = 1;
+    sc->wbuf_cap = SEG_STREAM_BUF_SIZE;
+  }
+
+  if (!(sc->wbuf = malloc(sc->wbuf_cap))) {
+    log_error("[%s] download: segment %s: out of memory for write buffer (%zu bytes)",
+              sc->job->id, sc->seg->message_id, sc->wbuf_cap);
     sc->write_failed = 1;
+    return;
+  }
+
+  /* In write-cache mode the dedicated writer owns and lazily opens the fd;
+   * skip fs->mu completely in NNTP worker threads. */
+  if (sc->fs->wc) {
+    if (write_cache_file_failed(sc->fs->wc, sc->fs->file_idx)) {
+      sc->write_failed = 1;
+    }
     return;
   }
 
@@ -387,8 +477,7 @@ resolve_segment_range(segment_ctx_t *sc, long offset, long budget) {
        * run. No pre-sizing ftruncate() either -- sizing to jf->bytes (the
        * NZB's declared encoded size, always larger than the real decoded
        * size) left a zero-padded tail that made the file's MD5 never
-       * match PAR2's declared hash despite every real block being fine.
-       * pwrite() grows the file naturally as segments land instead. */
+       * match PAR2's declared hash despite every real block being fine. */
       if ((sc->fs->fd = open(path, O_RDWR | O_CREAT, 0644)) < 0) {
         log_error("[%s] download: open(%s): %s", sc->job->id, path, strerror(errno));
         sc->fs->open_failed = 1;
@@ -398,20 +487,23 @@ resolve_segment_range(segment_ctx_t *sc, long offset, long budget) {
   pthread_mutex_unlock(&sc->fs->mu);
 }
 
-/* Streams one article's yEnc-framed body, one dot-unstuffed line at a
- * time: recognizes =ybegin/=ypart/=yend, decodes data lines via rapidyenc
- * (../yenc/yenc.h) through buffer_append(), and checks a running CRC32
- * against =yend's declared crc. Lines arrive complete (CRLF already
- * stripped by nntp_conn_fetch()), never partial. */
+/* Streams one article's yEnc-framed body, one dot-unstuffed line at a time.
+ * Fast-paths data lines that do not start with '=' straight into rapidyenc
+ * directly into sc->wbuf with zero intermediate copy or per-line CRC call. */
 static int
 body_line_cb(void *ctx, const char *line, size_t len) {
   segment_ctx_t *sc = ctx;
   yenc_line_t yl;
   yenc_line_kind_t kind;
-  unsigned char decode_buf[8192]; /* matches nntp_conn_fetch()'s own line[8192] -- decoded output is never longer than its encoded input */
   size_t declen;
 
   if (sc->yenc_state == YENC_DONE) return 0; /* trailing junk after =yend -- ignore */
+
+  /* Hot path (~99.6% of body lines): already inside yEnc data and line cannot
+   * be =ybegin/=ypart/=yend because it does not start with '='. */
+  if (sc->yenc_state == YENC_IN_DATA && (len == 0 || line[0] != '=')) {
+    goto decode_data;
+  }
 
   kind = yenc_classify_line(line, len, &yl);
 
@@ -423,12 +515,15 @@ body_line_cb(void *ctx, const char *line, size_t len) {
     free(sc->wbuf);
     sc->wbuf = NULL;
     sc->wbuf_len = 0;
+    sc->wbuf_cap = 0;
+    sc->streaming_mode = 0;
     sc->written = 0;
     sc->crc = crc32_init();
     sc->have_expected_crc = 0;
     sc->expected_crc = 0;
     sc->yenc_failed = 0;
     sc->budget_warned = 0;
+    sc->write_failed = 0;
     sc->range_resolved = 0;
     sc->yenc_state = YENC_WANT_BEGIN;
   }
@@ -475,9 +570,43 @@ body_line_cb(void *ctx, const char *line, size_t len) {
 
   if (kind != YENC_LINE_DATA) return 0; /* stray control line mid-part, ignore */
 
-  declen = yenc_decode_line(line, len, decode_buf);
-  sc->crc = crc32_update(sc->crc, decode_buf, declen);
-  buffer_append(sc, decode_buf, declen);
+decode_data:
+  if (len == 0 || sc->write_failed || sc->fs->open_failed || !sc->wbuf) return 0;
+
+  if (!sc->streaming_mode) {
+    long rem = sc->budget - (long)sc->wbuf_len;
+    if (rem <= 0) {
+      if (!sc->budget_warned) {
+        log_warn("[%s] download: segment %s: content exceeds its declared %ld-byte budget, truncating",
+                  sc->job->id, sc->seg->message_id, sc->budget);
+        sc->budget_warned = 1;
+      }
+      return 0;
+    }
+    if (sc->wbuf_cap - sc->wbuf_len >= len) {
+      /* Direct zero-copy rapidyenc decode straight into final segment buffer. */
+      declen = yenc_decode_line(line, len, sc->wbuf + sc->wbuf_len);
+      if ((long)declen > rem) {
+        if (!sc->budget_warned) {
+          log_warn("[%s] download: segment %s: content exceeds its declared %ld-byte budget, truncating",
+                    sc->job->id, sc->seg->message_id, sc->budget);
+          sc->budget_warned = 1;
+        }
+        declen = (size_t)rem;
+      }
+      sc->wbuf_len += declen;
+      return 0;
+    }
+  }
+
+  /* Fallback: rare >8 MiB single-part article (streaming_mode) or an unusually
+   * long line near the end of a segment exceeding SEG_LINE_SLACK. */
+  {
+    unsigned char decode_buf[8192];
+    declen = yenc_decode_line(line, len, decode_buf);
+    if (sc->streaming_mode) sc->crc = crc32_update(sc->crc, decode_buf, declen);
+    buffer_append(sc, decode_buf, declen);
+  }
 
   return 0;
 }
@@ -487,7 +616,9 @@ segment_done_cb(void *ctx, int status) {
   segment_ctx_t *sc = ctx;
   int ok = 0;
 
-  segment_flush(sc); /* write out whatever's still buffered before judging completeness */
+  if (sc->streaming_mode) {
+    segment_flush(sc); /* write out remaining streaming tail before judging completeness */
+  }
 
   if (sc->write_failed || sc->fs->open_failed) {
     /* already logged in resolve_segment_range()/segment_flush() */
@@ -499,11 +630,19 @@ segment_done_cb(void *ctx, int status) {
   } else if (!sc->range_resolved || sc->yenc_state != YENC_DONE || sc->yenc_failed) {
     log_warn("[%s] download: segment %s: no valid yEnc framing found in the article body",
               sc->job->id, sc->seg->message_id);
-  } else if (sc->have_expected_crc && crc32_final(sc->crc) != (unsigned long)sc->expected_crc) {
-    log_warn("[%s] download: segment %s: yEnc CRC32 mismatch (got %08lx, expected %08lx) - corrupt article",
-              sc->job->id, sc->seg->message_id, crc32_final(sc->crc), (unsigned long)sc->expected_crc);
   } else {
-    ok = 1;
+    /* Single-pass zlib CRC32 over the full decoded segment buffer before any
+     * bytes reach disk or the RAM write cache. */
+    if (!sc->streaming_mode && sc->have_expected_crc && sc->wbuf && sc->wbuf_len > 0) {
+      sc->crc = crc32_update(crc32_init(), sc->wbuf, sc->wbuf_len);
+    }
+    if (sc->have_expected_crc && crc32_final(sc->crc) != (unsigned long)sc->expected_crc) {
+      log_warn("[%s] download: segment %s: yEnc CRC32 mismatch (got %08lx, expected %08lx) - corrupt article",
+                sc->job->id, sc->seg->message_id, crc32_final(sc->crc), (unsigned long)sc->expected_crc);
+    } else {
+      if (!sc->streaming_mode) segment_flush(sc);
+      if (!sc->write_failed && !sc->fs->open_failed) ok = 1;
+    }
   }
 
   if (ok) {
@@ -514,8 +653,10 @@ segment_done_cb(void *ctx, int status) {
     log_debug("[%s] download: segment %s: decoded %ld byte(s)",
               sc->job->id, sc->seg->message_id, sc->budget);
 
+    /* O(1) mark via direct pointer (replaces O(N) strcmp scan across every
+     * file/segment under global queue_lock). */
     queue_lock();
-    job_mark_segment_downloaded(sc->job, sc->seg->message_id);
+    sc->seg->downloaded = 1;
     queue_unlock();
 
     /* A checkpoint only rewrites job.c's compact ".progress" bitmap now
@@ -585,6 +726,8 @@ static void
 download_segments(job_t *job, job_file_t **files, size_t file_count) {
   job_dl_state_t st;
   file_dl_t *file_states;
+  write_cache_t *wc = NULL;
+  int cache_mb = 0;
   size_t fi, si;
 
   pthread_mutex_init(&st.mu, NULL);
@@ -603,9 +746,37 @@ download_segments(job_t *job, job_file_t **files, size_t file_count) {
     pthread_cond_destroy(&st.cond);
     return;
   }
+
+  config_lock();
+  cache_mb = g_app.config.storage.write_cache_mb;
+  config_unlock();
+
+  if (cache_mb > 0 && file_count > 0) {
+    char dir[700];
+
+    job_temp_dir(job, dir, sizeof dir);
+    if (mkdir_p(dir, 0755) < 0) {
+      log_error("[%s] download: could not create %s", job->id, dir);
+    } else if ((wc = write_cache_create(file_count,
+                                        (size_t)cache_mb * 1024ULL * 1024ULL,
+                                        app_stats_add_bytes))) {
+      for (fi = 0; fi < file_count; fi++) {
+        char path[900];
+        job_file_path(job, files[fi], path, sizeof path);
+        write_cache_register_file(wc, fi, path);
+      }
+      log_info("[%s] download: RAM write cache enabled (%d MB, %zu file(s))",
+               job->id, cache_mb, file_count);
+    } else {
+      log_warn("[%s] download: RAM write cache init failed, falling back to direct writes", job->id);
+    }
+  }
+
   for (fi = 0; fi < file_count; fi++) {
     pthread_mutex_init(&file_states[fi].mu, NULL);
     file_states[fi].fd = -1;
+    file_states[fi].file_idx = fi;
+    file_states[fi].wc = wc;
   }
 
   for (fi = 0; fi < file_count && dl_should_continue(job); fi++) {
@@ -666,6 +837,12 @@ download_segments(job_t *job, job_file_t **files, size_t file_count) {
   dl_state_wait(&st);
   pthread_mutex_destroy(&st.mu);
   pthread_cond_destroy(&st.cond);
+
+  if (wc) {
+    if (write_cache_finish(wc) < 0) {
+      log_error("[%s] download: RAM write cache reported disk I/O errors during flush", job->id);
+    }
+  }
 
   /* Fallback only -- file_dl_release() already closed every file's fd as
    * soon as that file's own segments finished (see file_dl_t). This just

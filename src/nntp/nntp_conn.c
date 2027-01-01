@@ -3,6 +3,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,22 +18,52 @@
 #include "../log/log.h"
 #include "nntp_conn.h"
 
-#define RBUF_SIZE 65536       /* app-level read buffer -- see fill_buffer() */
-#define SOCK_RCVBUF_SIZE (256 * 1024)  /* kernel socket receive buffer */
-#define SOCK_SNDBUF_SIZE (64 * 1024)   /* traffic is download-heavy; commands are tiny */
+#define RBUF_SIZE (256 * 1024)        /* app-level read buffer -- fewer SSL_read/recv syscalls */
+#define SOCK_RCVBUF_SIZE (512 * 1024) /* kernel socket receive buffer (matches PS5-DM) */
+#define SOCK_SNDBUF_SIZE (64 * 1024)  /* traffic is download-heavy; commands are tiny */
 
 struct nntp_conn {
   int      fd;
   SSL     *ssl;
-  SSL_CTX *ssl_ctx;
 
   /* Buffered so each line doesn't cost its own recv()/SSL_read() syscall --
-   * see fill_buffer()/raw_read_line(). Per-byte syscall overhead otherwise
-   * dominates on ~128-byte yEnc lines. */
+   * see fill_buffer()/raw_read_line(). */
   char     rbuf[RBUF_SIZE];
   size_t   rbuf_pos;   /* next unread byte in rbuf */
   size_t   rbuf_len;   /* valid bytes in rbuf */
 };
+
+static SSL_CTX       *g_shared_ssl_ctx = NULL;
+static pthread_once_t g_ssl_ctx_once   = PTHREAD_ONCE_INIT;
+
+static void
+init_shared_ssl_ctx(void) {
+  SSL_CTX *ctx;
+
+  SSL_library_init();
+  SSL_load_error_strings();
+
+  ctx = SSL_CTX_new(TLS_client_method());
+  if (!ctx) {
+    log_error("nntp: SSL_CTX_new failed");
+    return;
+  }
+
+  SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+  /* No system CA store on this console -- verification disabled. */
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+  SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_CLIENT);
+  SSL_CTX_set_mode(ctx, SSL_MODE_RELEASE_BUFFERS);
+
+  /* Prefer AES-128-GCM for PS5 Zen 2 AES-NI hardware acceleration. */
+  SSL_CTX_set_ciphersuites(ctx,
+      "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384");
+  SSL_CTX_set_cipher_list(ctx,
+      "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:"
+      "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:HIGH:!aNULL:!MD5");
+
+  g_shared_ssl_ctx = ctx;
+}
 
 static void
 log_ssl_errors(void) {
@@ -125,9 +156,6 @@ tcp_connect(const char *host, const char *port, int connect_timeout_sec, int rea
   return fd;
 }
 
-/* Reads one CRLF-terminated line, CR stripped, LF consumed and not stored.
- * Shared by nntp_conn_read_line() and the body-line reader below. */
-
 /* Refills c->rbuf with up to RBUF_SIZE freshly received bytes. Returns
  * the byte count (> 0) on success, 0 on EOF, -1 on a transport error --
  * same contract as recv()/SSL_read(). */
@@ -142,20 +170,39 @@ fill_buffer(nntp_conn_t *c) {
   return n;
 }
 
+/* Reads one CRLF-terminated line using memchr() for bulk copies instead of
+ * byte-by-byte looping; trailing CR is stripped and LF is consumed. */
 static int
 raw_read_line(nntp_conn_t *c, char *buf, size_t size) {
   size_t off = 0;
 
   while (off + 1 < size) {
-    char ch;
+    size_t avail, chunk, max_copy;
+    const char *src, *nl;
 
     if (c->rbuf_pos >= c->rbuf_len && fill_buffer(c) <= 0) return -1;
 
-    ch = c->rbuf[c->rbuf_pos++];
-    if (ch == '\r') continue;
-    if (ch == '\n') break;
-    buf[off++] = ch;
+    src   = c->rbuf + c->rbuf_pos;
+    avail = c->rbuf_len - c->rbuf_pos;
+    nl    = memchr(src, '\n', avail);
+    chunk = nl ? (size_t)(nl - src) : avail;
+
+    max_copy = size - 1 - off;
+    if (chunk > max_copy) chunk = max_copy;
+
+    if (chunk > 0) {
+      memcpy(buf + off, src, chunk);
+      off += chunk;
+    }
+
+    if (nl) {
+      c->rbuf_pos = (size_t)(nl - c->rbuf) + 1;
+      break;
+    }
+    c->rbuf_pos += chunk;
   }
+
+  if (off > 0 && buf[off - 1] == '\r') off--;
   buf[off] = 0;
   return (int)off;
 }
@@ -204,20 +251,12 @@ nntp_conn_open(const nntp_conn_opts_t *opts, char *greeting_out, size_t greeting
   }
 
   if (opts->tls) {
-    SSL_library_init();
-    SSL_load_error_strings();
-
-    if (!(c->ssl_ctx = SSL_CTX_new(TLS_client_method()))) {
-      log_error("nntp: SSL_CTX_new failed");
+    pthread_once(&g_ssl_ctx_once, init_shared_ssl_ctx);
+    if (!g_shared_ssl_ctx) {
       goto fail;
     }
-    SSL_CTX_set_min_proto_version(c->ssl_ctx, TLS1_2_VERSION);
-    /* No system CA store on this console; see nzb-payload-architecture.md
-     * -- verification is intentionally disabled rather than shipping and
-     * maintaining a CA bundle. */
-    SSL_CTX_set_verify(c->ssl_ctx, SSL_VERIFY_NONE, NULL);
 
-    if (!(c->ssl = SSL_new(c->ssl_ctx))) {
+    if (!(c->ssl = SSL_new(g_shared_ssl_ctx))) {
       log_error("nntp: SSL_new failed");
       goto fail;
     }
@@ -356,7 +395,6 @@ nntp_conn_close(nntp_conn_t *c) {
   }
 
   if (c->ssl) { SSL_shutdown(c->ssl); SSL_free(c->ssl); }
-  if (c->ssl_ctx) SSL_CTX_free(c->ssl_ctx);
   if (c->fd >= 0) close(c->fd);
 
   free(c);

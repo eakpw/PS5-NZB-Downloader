@@ -118,10 +118,8 @@ static inline void repair_unlock(void) { pthread_mutex_unlock(&g_app.repair_mu);
  * shutdown_requested's comment above. */
 static inline int app_is_shutting_down(void) { return g_app.shutdown_requested; }
 
-/* Called by the downloader as decoded bytes are written to disk. */
+/* Called by the downloader/writer as decoded bytes are written to disk. */
 static inline void
 app_stats_add_bytes(size_t n) {
-  pthread_mutex_lock(&g_app.stats_mu);
-  g_app.total_bytes += n;
-  pthread_mutex_unlock(&g_app.stats_mu);
+  __atomic_fetch_add(&g_app.total_bytes, (unsigned long)n, __ATOMIC_RELAXED);
 }

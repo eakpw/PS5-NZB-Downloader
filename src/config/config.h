@@ -34,6 +34,9 @@ typedef struct {
                                * verification reads from -- no separate
                                * working directory needed, verify is
                                * read-only) */
+  int  write_cache_mb;       /* async sequential coalescing RAM write cache
+                               * size in MiB (0 = direct pwrite, default 128,
+                               * max 256) */
 } storage_config_t;
 
 typedef struct {

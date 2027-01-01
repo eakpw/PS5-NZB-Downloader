@@ -39,6 +39,7 @@ app_config_set_defaults(app_config_t *cfg) {
    * stays on external storage /mnt/usb0. */
   snprintf(cfg->storage.output_dir, sizeof cfg->storage.output_dir, "%s", "/data/games");
   snprintf(cfg->storage.temp_dir,   sizeof cfg->storage.temp_dir,   "%s", "/data/nzb-downloader/incomplete");
+  cfg->storage.write_cache_mb = 128;
 }
 
 static void
@@ -53,6 +54,7 @@ apply_kv(app_config_t *cfg, const char *key, const char *val) {
    * app_config_set_defaults(), not settable here. */
   else if (!strcmp(key, "output_dir"))  snprintf(cfg->storage.output_dir,  sizeof cfg->storage.output_dir,  "%s", val);
   else if (!strcmp(key, "temp_dir"))    snprintf(cfg->storage.temp_dir,    sizeof cfg->storage.temp_dir,    "%s", val);
+  else if (!strcmp(key, "write_cache_mb")) cfg->storage.write_cache_mb = atoi(val);
   else if (!strcmp(key, "max_retries")) cfg->queue.max_retries = atoi(val);
   else log_warn("config: ignoring unknown key '%s'", key);
 }
@@ -94,6 +96,8 @@ app_config_load(const char *path, app_config_t *cfg) {
     snprintf(cfg->nntp.port, sizeof cfg->nntp.port, "%s", cfg->nntp.tls ? "563" : "119");
   }
   if (cfg->nntp.max_connections < 1) cfg->nntp.max_connections = 1;
+  if (cfg->storage.write_cache_mb < 0) cfg->storage.write_cache_mb = 0;
+  if (cfg->storage.write_cache_mb > 256) cfg->storage.write_cache_mb = 256;
   if (cfg->queue.max_retries < 0) cfg->queue.max_retries = 0;
 
   return 0;
@@ -116,6 +120,7 @@ app_config_save(const char *path, const app_config_t *cfg) {
   fprintf(f, "max_connections=%d\n", cfg->nntp.max_connections);
   fprintf(f, "output_dir=%s\n", cfg->storage.output_dir);
   fprintf(f, "temp_dir=%s\n", cfg->storage.temp_dir);
+  fprintf(f, "write_cache_mb=%d\n", cfg->storage.write_cache_mb);
   fprintf(f, "max_retries=%d\n", cfg->queue.max_retries);
 
   fclose(f);

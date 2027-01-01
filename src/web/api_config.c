@@ -25,6 +25,7 @@ config_to_json(const app_config_t *cfg) {
 
   cJSON_AddStringToObject(storage, "output_dir", cfg->storage.output_dir);
   cJSON_AddStringToObject(storage, "temp_dir", cfg->storage.temp_dir);
+  cJSON_AddNumberToObject(storage, "write_cache_mb", cfg->storage.write_cache_mb);
 
   cJSON_AddNumberToObject(queue, "max_retries", cfg->queue.max_retries);
 
@@ -98,6 +99,7 @@ api_config_post(struct MHD_Connection *conn, const char *body, size_t body_len) 
   if ((storage = cJSON_GetObjectItemCaseSensitive(root, "storage"))) {
     apply_string(storage, "output_dir", updated.storage.output_dir, sizeof updated.storage.output_dir);
     apply_string(storage, "temp_dir", updated.storage.temp_dir, sizeof updated.storage.temp_dir);
+    apply_int(storage, "write_cache_mb", &updated.storage.write_cache_mb);
   }
 
   if ((queue = cJSON_GetObjectItemCaseSensitive(root, "queue"))) {
@@ -107,6 +109,8 @@ api_config_post(struct MHD_Connection *conn, const char *body, size_t body_len) 
   cJSON_Delete(root);
 
   if (updated.nntp.max_connections < 1) updated.nntp.max_connections = 1;
+  if (updated.storage.write_cache_mb < 0) updated.storage.write_cache_mb = 0;
+  if (updated.storage.write_cache_mb > 256) updated.storage.write_cache_mb = 256;
   if (updated.queue.max_retries < 0) updated.queue.max_retries = 0;
 
   config_lock();
