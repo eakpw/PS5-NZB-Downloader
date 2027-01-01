@@ -18,6 +18,7 @@ typedef struct wc_seg {
   off_t           offset;
   unsigned char  *data;
   size_t          len;
+  void           *completion_ctx;
   struct wc_seg  *prev;
   struct wc_seg  *next;
 } wc_seg_t;
@@ -54,6 +55,7 @@ struct write_cache {
 
   unsigned char       *bounce;
   write_cache_bytes_cb on_written;
+  write_cache_complete_cb on_complete;
 };
 
 static int
@@ -191,11 +193,12 @@ writer_main(void *arg) {
   for (;;) {
     ssize_t idx;
     wc_file_t *f;
+    wc_seg_t *batch, *last;
     off_t write_off;
     size_t write_len = 0;
     unsigned char *direct_buf = NULL;
     size_t direct_len = 0;
-    int fd;
+    int fd, write_failed;
 
     pthread_mutex_lock(&wc->mu);
     for (;;) {
@@ -251,7 +254,8 @@ writer_main(void *arg) {
     }
 
     fd = f->fd;
-    write_off = f->head->offset;
+    batch = last = f->head;
+    write_off = batch->offset;
 
     /* Decide between zero-copy single-segment pwrite and multi-segment
      * coalescing into the 4 MiB bounce buffer. */
@@ -267,7 +271,6 @@ writer_main(void *arg) {
       direct_buf = s->data;
       direct_len = s->len;
       write_len = s->len;
-      free(s);
     } else {
       /* Coalesce contiguous segments up to WC_BURST_SIZE into wc->bounce,
        * freeing their heap buffers immediately so producers can refill RAM
@@ -288,9 +291,8 @@ writer_main(void *arg) {
         popped += s->len;
         f->queued_bytes -= s->len;
         wc->queued_count--;
-
+        last = s;
         free(s->data);
-        free(s);
       }
 
       wc->used_bytes -= popped;
@@ -299,50 +301,54 @@ writer_main(void *arg) {
       }
     }
 
+    last->next = NULL;
     if (write_off + (off_t)write_len > f->next_off) {
       f->next_off = write_off + (off_t)write_len;
     }
 
     pthread_mutex_unlock(&wc->mu);
 
-    /* Perform the large sequential disk write with mutex released. */
-    if (pwrite_all(fd, direct_buf ? direct_buf : wc->bounce, write_len, write_off) < 0) {
+    /* Publish completion only after the entire batch has been written. */
+    write_failed = pwrite_all(fd, direct_buf ? direct_buf : wc->bounce,
+                             write_len, write_off) < 0;
+    if (write_failed) {
       log_error("write_cache: pwrite(%s, %zu @ %lld): %s",
                 f->path ? f->path : "?", write_len, (long long)write_off, strerror(errno));
-      if (direct_buf) free(direct_buf);
+    }
+    free(direct_buf);
+
+    if (direct_len > 0 || write_failed) {
       pthread_mutex_lock(&wc->mu);
-      if (direct_len > 0) {
-        wc->used_bytes -= direct_len;
-        if (wc->waiters > 0) pthread_cond_broadcast(&wc->space_cond);
+      wc->used_bytes -= direct_len;
+      if (direct_len > 0 && wc->waiters > 0 && wc->used_bytes < wc->max_bytes) {
+        pthread_cond_broadcast(&wc->space_cond);
       }
-      f->failed = 1;
-      wc->any_error = 1;
-      drop_file_queue_locked(wc, f);
-      if (f->fd >= 0) {
+      if (write_failed) {
+        f->failed = 1;
+        wc->any_error = 1;
+        drop_file_queue_locked(wc, f);
         close(f->fd);
         f->fd = -1;
       }
       pthread_mutex_unlock(&wc->mu);
-      continue;
     }
 
-    if (direct_buf) {
-      free(direct_buf);
-      pthread_mutex_lock(&wc->mu);
-      wc->used_bytes -= direct_len;
-      if (wc->waiters > 0 && wc->used_bytes < wc->max_bytes) {
-        pthread_cond_broadcast(&wc->space_cond);
+    while (batch) {
+      wc_seg_t *next = batch->next;
+      if (!write_failed && wc->on_complete && batch->completion_ctx) {
+        wc->on_complete(batch->completion_ctx);
       }
-      pthread_mutex_unlock(&wc->mu);
+      free(batch);
+      batch = next;
     }
-
-    if (wc->on_written) wc->on_written(write_len);
+    if (!write_failed && wc->on_written) wc->on_written(write_len);
   }
 }
 
 write_cache_t *
 write_cache_create(size_t file_count, size_t max_bytes,
-                   write_cache_bytes_cb on_written) {
+                   write_cache_bytes_cb on_written,
+                   write_cache_complete_cb on_complete) {
   write_cache_t *wc;
   pthread_attr_t attr;
   size_t i;
@@ -368,6 +374,7 @@ write_cache_create(size_t file_count, size_t max_bytes,
   wc->high_water = max_bytes - (max_bytes / 8);
   if (wc->high_water < WC_BURST_SIZE) wc->high_water = max_bytes / 2;
   wc->on_written = on_written;
+  wc->on_complete = on_complete;
 
   pthread_mutex_init(&wc->mu, NULL);
   pthread_cond_init(&wc->work_cond, NULL);
@@ -406,7 +413,7 @@ write_cache_register_file(write_cache_t *wc, size_t file_idx, const char *path) 
 
 int
 write_cache_submit(write_cache_t *wc, size_t file_idx, off_t offset,
-                   unsigned char *data, size_t len) {
+                   unsigned char *data, size_t len, void *completion_ctx) {
   wc_file_t *f;
   wc_seg_t *node, *cur;
 
@@ -426,6 +433,7 @@ write_cache_submit(write_cache_t *wc, size_t file_idx, off_t offset,
   node->offset = offset;
   node->data = data;
   node->len = len;
+  node->completion_ctx = completion_ctx;
   node->prev = NULL;
   node->next = NULL;
 

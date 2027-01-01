@@ -109,6 +109,22 @@ resolve_host(const char *host, const char *port, struct addrinfo **res) {
   return -1;
 }
 
+static void
+tune_receive_buffer(int fd) {
+  int current = 0;
+  socklen_t len = sizeof current;
+
+  getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &current, &len);
+  for (int wanted = SOCK_RCVBUF_SIZE; wanted >= 64 * 1024 && wanted > current; wanted /= 2) {
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &wanted, sizeof wanted) == 0) break;
+  }
+
+  len = sizeof current;
+  if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &current, &len) == 0) {
+    log_debug("nntp: TCP receive buffer: %d bytes", current);
+  }
+}
+
 static int
 tcp_connect(const char *host, const char *port, int connect_timeout_sec, int read_timeout_sec) {
   struct addrinfo *res = 0;
@@ -138,7 +154,7 @@ tcp_connect(const char *host, const char *port, int connect_timeout_sec, int rea
 
   /* Default socket buffer is small enough to itself cap throughput via the
    * TCP receive window -- set it explicitly. */
-  setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &(int){SOCK_RCVBUF_SIZE}, sizeof(int));
+  tune_receive_buffer(fd);
   setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &(int){SOCK_SNDBUF_SIZE}, sizeof(int));
 
   if (connect(fd, res->ai_addr, res->ai_addrlen) < 0) {
