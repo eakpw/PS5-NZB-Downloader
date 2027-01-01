@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../dm/fs.h"
+#include "../dm/pkg.h"
 #include "../download/download.h"
 #include "../log/log.h"
 #include "../nntp/nntp_pool.h"
@@ -285,9 +287,9 @@ api_jobs_install_pkgs(struct MHD_Connection *conn, const char *id, const char *b
     int ok;
 
     fname = fname ? fname + 1 : paths[i];
-    ok = pkg_install_file(paths[i], err, sizeof err) == 0;
+    ok = pkg_install(paths[i], err, sizeof err) != 0;
 
-    if (ok) log_info("[%s] api_jobs: installed %s", id, paths[i]);
+    if (ok) log_info("[%s] api_jobs: queued pkg install %s", id, paths[i]);
     else log_warn("[%s] api_jobs: install failed for %s: %s", id, paths[i], err);
 
     cJSON_AddStringToObject(r, "filename", fname);
@@ -297,6 +299,77 @@ api_jobs_install_pkgs(struct MHD_Connection *conn, const char *id, const char *b
   }
 
   return json_respond(conn, MHD_HTTP_OK, results);
+}
+
+enum MHD_Result
+api_jobs_create_from_path(struct MHD_Connection *conn, const char *body, size_t body_len) {
+  cJSON *root, *jpath, *jname, *jdir, *jpw, *jsm, *jai;
+  char resolved[FS_PATH_MAX];
+  FILE *f;
+  long sz;
+  unsigned char *buf;
+  size_t got;
+  const char *base;
+  enum MHD_Result ret;
+
+  if (!body || body_len == 0 || !(root = cJSON_ParseWithLength(body, body_len))) {
+    return json_respond_error(conn, MHD_HTTP_BAD_REQUEST, "invalid JSON");
+  }
+
+  jpath = cJSON_GetObjectItemCaseSensitive(root, "path");
+  if (!cJSON_IsString(jpath) || !jpath->valuestring[0]) {
+    cJSON_Delete(root);
+    return json_respond_error(conn, MHD_HTTP_BAD_REQUEST, "missing 'path'");
+  }
+
+  if (!fs_resolve(jpath->valuestring, resolved, sizeof resolved)) {
+    cJSON_Delete(root);
+    return json_respond_error(conn, MHD_HTTP_BAD_REQUEST, "NZB path not accessible");
+  }
+
+  f = fopen(resolved, "rb");
+  if (!f) {
+    cJSON_Delete(root);
+    return json_respond_error(conn, MHD_HTTP_BAD_REQUEST, "failed to open NZB file");
+  }
+  if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 || sz > 32 * 1024 * 1024) {
+    fclose(f);
+    cJSON_Delete(root);
+    return json_respond_error(conn, MHD_HTTP_BAD_REQUEST, "invalid or oversized NZB file");
+  }
+  rewind(f);
+  buf = malloc((size_t)sz);
+  if (!buf) {
+    fclose(f);
+    cJSON_Delete(root);
+    return json_respond_error(conn, MHD_HTTP_INTERNAL_SERVER_ERROR, "out of memory");
+  }
+  got = fread(buf, 1, (size_t)sz, f);
+  fclose(f);
+  if (got != (size_t)sz) {
+    free(buf);
+    cJSON_Delete(root);
+    return json_respond_error(conn, MHD_HTTP_INTERNAL_SERVER_ERROR, "failed to read NZB file");
+  }
+
+  jname = cJSON_GetObjectItemCaseSensitive(root, "display_name");
+  jdir  = cJSON_GetObjectItemCaseSensitive(root, "output_dir");
+  jpw   = cJSON_GetObjectItemCaseSensitive(root, "password");
+  jsm   = cJSON_GetObjectItemCaseSensitive(root, "add_to_shadowmount");
+  jai   = cJSON_GetObjectItemCaseSensitive(root, "auto_install_pkgs");
+
+  base = strrchr(resolved, '/');
+  base = base ? base + 1 : resolved;
+
+  ret = api_jobs_create(conn, buf, got, base,
+                        cJSON_IsString(jname) ? jname->valuestring : "",
+                        cJSON_IsString(jdir)  ? jdir->valuestring  : "",
+                        cJSON_IsString(jpw)   ? jpw->valuestring   : "",
+                        cJSON_IsTrue(jsm) ? 1 : 0,
+                        cJSON_IsTrue(jai) ? 1 : 0);
+  free(buf);
+  cJSON_Delete(root);
+  return ret;
 }
 
 /* Writes the uploaded NZB to a scratch file so nzb_parse_file() (which

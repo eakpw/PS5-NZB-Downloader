@@ -13,6 +13,10 @@
 #include <arpa/inet.h>
 
 #include "config/config.h"
+#include "dm/exhistory.h"
+#include "dm/favorites.h"
+#include "dm/fs.h"
+#include "dm/pkg.h"
 #include "download/download.h"
 #include "log/log.h"
 #include "nntp/nntp_pool.h"
@@ -23,6 +27,7 @@
 #include "web/httpd.h"
 #include "yenc/yenc.h"
 
+#define DEFAULT_STATE_DIR   "/data/nzb-downloader"
 #define DEFAULT_CONFIG_PATH "/data/nzb-downloader/nzb.conf"
 #define DEFAULT_QUEUE_DIR   "/data/nzb-downloader/queue"
 #define DEFAULT_LOG_PATH    "/data/nzb-downloader/nzb.log"
@@ -32,6 +37,41 @@ static void
 on_signal(int sig) {
   (void)sig;
   httpd_stop();
+}
+
+static int
+path_is_under(const char *path, const char *prefix) {
+  size_t n;
+  if (!path || !prefix || !prefix[0]) return 0;
+  n = strlen(prefix);
+  while (n > 1 && prefix[n - 1] == '/') n--;
+  return strncmp(path, prefix, n) == 0 && (path[n] == 0 || path[n] == '/');
+}
+
+static int
+dm_busy_path(const char *path) {
+  char temp_dir[512] = "";
+  if (pkg_busy_path(path)) return 1;
+  config_lock();
+  snprintf(temp_dir, sizeof temp_dir, "%s", g_app.config.storage.temp_dir);
+  config_unlock();
+  if (temp_dir[0] && path_is_under(path, temp_dir)) return 1;
+  return 0;
+}
+
+static void
+dm_path_changed(const char *from, const char *to) {
+  exhist_path_changed(from, to);
+  pkg_path_changed(from, to);
+}
+
+static int
+dm_pkg_skip_path(const char *path) {
+  char temp_dir[512] = "";
+  config_lock();
+  snprintf(temp_dir, sizeof temp_dir, "%s", g_app.config.storage.temp_dir);
+  config_unlock();
+  return temp_dir[0] && path_is_under(path, temp_dir);
 }
 
 /* Best-effort: picks the first up, non-loopback IPv4 address for the
@@ -106,8 +146,16 @@ main(int argc, char **argv) {
 
   app_state_init(&cfg, cfgpath, queue, pool);
 
+  favorites_init(DEFAULT_STATE_DIR);
+  exhist_init(DEFAULT_STATE_DIR);
+  pkg_set_skip(dm_pkg_skip_path);
+  pkg_init(DEFAULT_STATE_DIR);
+  fs_set_busy_check(dm_busy_path);
+  fs_set_changed(dm_path_changed);
+
   if (!(downloader = downloader_start())) {
     log_error("main: downloader_start failed, exiting");
+    pkg_stop();
     nntp_pool_destroy(pool);
     queue_close(queue);
     return 1;
@@ -117,13 +165,15 @@ main(int argc, char **argv) {
     char ip[64];
 
     get_local_ip(ip, sizeof ip);
-    log_info("main: nzb downloader starting, web UI on port %d", HTTP_PORT);
-    notify("Serving NZB Downloader UI on %s:%d", ip, HTTP_PORT);
+    log_info("main: PS5 NZB Download Manager v0.5.0 starting, web UI on port %d", HTTP_PORT);
+    notify("PS5 NZB Download Manager v0.5.0 on %s:%d", ip, HTTP_PORT);
   }
 
   httpd_listen(HTTP_PORT); /* blocks until httpd_stop() (SIGINT/SIGTERM) */
 
   log_info("main: shutting down");
+  fs_stop();
+  pkg_stop();
   downloader_stop(downloader);
   /* g_app.pool, not the local `pool` -- app_reload_pool_if_needed() may
    * have swapped in a rebuilt pool since startup (see app_state.c). */

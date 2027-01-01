@@ -25,6 +25,8 @@ enum MHD_Result api_jobs_create(struct MHD_Connection *conn, const unsigned char
                                  const char *display_name, const char *output_dir,
                                  const char *password,
                                  int add_to_shadowmount, int auto_install_pkgs);
+enum MHD_Result api_jobs_create_from_path(struct MHD_Connection *conn,
+                                           const char *body, size_t body_len);
 enum MHD_Result api_jobs_pause(struct MHD_Connection *conn, const char *id);
 enum MHD_Result api_jobs_resume(struct MHD_Connection *conn, const char *id);
 enum MHD_Result api_jobs_cancel(struct MHD_Connection *conn, const char *id);

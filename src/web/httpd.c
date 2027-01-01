@@ -17,6 +17,7 @@
 
 #include "../log/log.h"
 #include "api.h"
+#include "api_dm.h"
 #include "asset.h"
 #include "httpd.h"
 #include "json_util.h"
@@ -157,10 +158,22 @@ split_id_action(const char *rest, char *out_id, size_t out_id_size, const char *
 static enum MHD_Result
 route_get(struct MHD_Connection *conn, const char *url) {
   if (!strcmp(url, "/api/status"))        return api_status_get(conn);
+  if (!strcmp(url, "/api/state"))         return api_dm_state(conn);
   if (!strcmp(url, "/api/jobs"))          return api_jobs_list(conn);
   if (!strcmp(url, "/api/config"))        return api_config_get(conn);
   if (!strcmp(url, "/api/logs"))          return api_logs_get(conn);
   if (!strcmp(url, "/api/logs/download")) return api_logs_download(conn);
+  if (!strcmp(url, "/api/extractions"))   return api_dm_extractions_get(conn);
+
+  if (!strncmp(url, "/api/fs/", 8)) {
+    return api_dm_fs_get(conn, url + 8);
+  }
+  if (!strcmp(url, "/api/pkg")) {
+    return api_dm_pkg_get(conn, "");
+  }
+  if (!strncmp(url, "/api/pkg/", 9)) {
+    return api_dm_pkg_get(conn, url + 9);
+  }
 
   if (!strncmp(url, "/api/jobs/", 10)) {
     const char *rest = url + 10;
@@ -197,11 +210,27 @@ route_post(struct MHD_Connection *conn, const char *url, conn_ctx_t *ctx) {
                             ctx->add_to_shadowmount, ctx->auto_install_pkgs);
   }
 
+  if (!strcmp(url, "/api/jobs/from-path")) {
+    return api_jobs_create_from_path(conn, ctx->raw_body, ctx->raw_body_len);
+  }
+
   if (!strcmp(url, "/api/config")) {
     return api_config_post(conn, ctx->raw_body, ctx->raw_body_len);
   }
 
-  if (!strcmp(url, "/api/eject")) {
+  if (!strcmp(url, "/api/favorites")) {
+    return api_dm_favorites_post(conn, ctx->raw_body, ctx->raw_body_len);
+  }
+
+  if (!strncmp(url, "/api/fs/", 8)) {
+    return api_dm_fs_post(conn, url + 8, ctx->raw_body, ctx->raw_body_len);
+  }
+
+  if (!strncmp(url, "/api/pkg/", 9)) {
+    return api_dm_pkg_post(conn, url + 9, ctx->raw_body, ctx->raw_body_len);
+  }
+
+  if (!strcmp(url, "/api/eject") || !strcmp(url, "/api/exit")) {
     return api_system_eject(conn);
   }
 
@@ -232,6 +261,14 @@ route_delete(struct MHD_Connection *conn, const char *url) {
     const char *id = url + 10;
     if (id[0] == 0) return json_respond_error(conn, MHD_HTTP_BAD_REQUEST, "missing job id");
     return api_jobs_delete(conn, id);
+  }
+
+  if (!strncmp(url, "/api/extractions/", 17)) {
+    return api_dm_extractions_delete(conn, url + 17);
+  }
+
+  if (!strncmp(url, "/api/pkg/", 9)) {
+    return api_dm_pkg_delete(conn, url + 9);
   }
 
   return json_respond_error(conn, MHD_HTTP_NOT_FOUND, "unknown API route");

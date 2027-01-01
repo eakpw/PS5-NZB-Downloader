@@ -92,6 +92,14 @@ job_to_json_summary(const job_t *job) {
   cJSON_AddBoolToObject(o, "auto_install_pkgs", job->auto_install_pkgs);
   cJSON_AddBoolToObject(o, "has_nfo", job->nfo_path[0] != 0);
   cJSON_AddNumberToObject(o, "pkg_count", (double)job->pkg_count);
+  {
+    cJSON *pkg_paths = cJSON_CreateArray();
+    size_t pi;
+    for (pi = 0; pi < job->pkg_count; pi++) {
+      cJSON_AddItemToArray(pkg_paths, cJSON_CreateString(job->pkg_paths[pi]));
+    }
+    cJSON_AddItemToObject(o, "pkg_paths", pkg_paths);
+  }
   /* Count only, not the passwords themselves -- distinguishes "none
    * known" from "had one, it just didn't work" without echoing them. */
   cJSON_AddNumberToObject(o, "password_count", (double)job->password_count);

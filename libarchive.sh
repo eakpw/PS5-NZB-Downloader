@@ -33,6 +33,29 @@ wget -L -O $TEMPDIR/lib.tar.gz $LIB_URL/v$LIB_VER/libarchive-$LIB_VER.tar.gz || 
 tar xf $TEMPDIR/lib.tar.gz -C $TEMPDIR || exit 1
 
 cd $TEMPDIR/libarchive-$LIB_VER
+python3 - <<'PY' || exit 1
+from pathlib import Path
+f = Path("libarchive/archive_read_support_format_rar5.c")
+s = f.read_text(encoding="utf-8")
+changes = [
+    ("window_size > (64 * 1024 * 1024)", "window_size > (1024 * 1024 * 1024)"),
+    ("\t\trar5->file.bytes_remaining -= rar5->cstate.cur_block_size;\n\t} else if(rar5->cstate.switch_multivolume) {",
+     "\t\trar5->file.bytes_remaining -= rar5->cstate.cur_block_size;\n"
+     "\t\tif(bf_is_last_block(&rar5->last_block_hdr) && !rar5->main.volume &&\n"
+     "\t\t    rar5->file.bytes_remaining > 0 && rar5->file.bytes_remaining < 16) {\n"
+     "\t\t\tif(ARCHIVE_OK != consume(a, rar5->file.bytes_remaining))\n"
+     "\t\t\t\treturn ARCHIVE_FATAL;\n"
+     "\t\t\trar5->file.bytes_remaining = 0;\n"
+     "\t\t}\n"
+     "\t} else if(rar5->cstate.switch_multivolume) {"),
+]
+for old, new in changes:
+    if new not in s:
+        assert s.count(old) == 1, old[:60]
+        s = s.replace(old, new)
+f.write_text(s, encoding="utf-8", newline="\n")
+print("libarchive 3.8.12 RAR5 patched")
+PY
 PKG_CONFIG_PATH="${PS5_PAYLOAD_SDK}/target/user/homebrew/lib/pkgconfig" \
 ./configure --prefix="${PS5_HBROOT}" --host=x86_64 \
 	    --disable-shared --enable-static \

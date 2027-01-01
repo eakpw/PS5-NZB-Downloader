@@ -55,7 +55,10 @@ APP_SRCS += src/system/pkg_install.c
 APP_SRCS += src/web/app_state.c src/web/asset.c src/web/json_util.c src/web/job_json.c
 APP_SRCS += src/web/httpd.c
 APP_SRCS += src/web/api_status.c src/web/api_jobs.c src/web/api_config.c src/web/api_logs.c
-APP_SRCS += src/web/api_system.c
+APP_SRCS += src/web/api_system.c src/web/api_dm.c
+APP_SRCS += src/dm/dm_compat.c src/dm/dm_blake2sp.c src/dm/json.c src/dm/favorites.c
+APP_SRCS += src/dm/fs.c src/dm/arc.c src/dm/arc_rar.c src/dm/arc_7z.c src/dm/arc_zip.c
+APP_SRCS += src/dm/dm_extract.c src/dm/exhistory.c src/dm/pkg.c
 
 EXPAT_FLAGS := $(shell $(PS5_PAYLOAD_SDK)/bin/prospero-pkg-config expat --cflags --libs)
 MHD_FLAGS   := $(shell $(PS5_PAYLOAD_SDK)/bin/prospero-pkg-config libmicrohttpd --cflags --libs)
@@ -89,13 +92,14 @@ appcheck:
 
 # --- web UI assets, compiled in as byte arrays (see src/web/asset.c) ---
 PYTHON ?= python3
-ASSETS   := $(wildcard src/web/assets/*)
+ASSETS   := $(wildcard src/web/assets/*.html src/web/assets/*.css src/web/assets/*.js src/web/assets/*.svg src/web/assets/*.woff2 src/web/assets/art/*)
 GEN_SRCS := $(patsubst src/web/assets/%,gen/%, $(ASSETS:=.c))
 
 gen:
-	mkdir -p gen
+	mkdir -p gen gen/art
 
 gen/%.c: src/web/assets/% gen
+	@mkdir -p $(dir $@)
 	$(PYTHON) gen-asset-module.py --path $* $< > $@
 
 # --- the real app ---
