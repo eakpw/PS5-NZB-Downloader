@@ -76,6 +76,18 @@ buf_append(void **buf, size_t *len, size_t *cap, const void *data, size_t n) {
   return 0;
 }
 
+static void
+field_append(char *dest, size_t dest_size, uint64_t off, const char *value, size_t size) {
+  size_t max_len = dest_size - 1;
+  size_t n;
+
+  if (off >= max_len) return;
+  n = max_len - (size_t)off;
+  if (size < n) n = size;
+  if (n > 0) memcpy(dest + off, value, n);
+  dest[off + n] = 0;
+}
+
 static enum MHD_Result
 upload_iterator(void *cls, enum MHD_ValueKind kind, const char *key,
                  const char *filename, const char *content_type, const char *encoding,
@@ -85,29 +97,17 @@ upload_iterator(void *cls, enum MHD_ValueKind kind, const char *key,
   (void)kind; (void)content_type; (void)encoding;
 
   if (!strcmp(key, DISPLAY_NAME_FIELD_NAME)) {
-    if (off == 0) {
-      size_t n = size < sizeof(ctx->display_name) - 1 ? size : sizeof(ctx->display_name) - 1;
-      memcpy(ctx->display_name, value, n);
-      ctx->display_name[n] = 0;
-    }
+    field_append(ctx->display_name, sizeof ctx->display_name, off, value, size);
     return MHD_YES;
   }
 
   if (!strcmp(key, OUTPUT_DIR_FIELD_NAME)) {
-    if (off == 0) {
-      size_t n = size < sizeof(ctx->output_dir) - 1 ? size : sizeof(ctx->output_dir) - 1;
-      memcpy(ctx->output_dir, value, n);
-      ctx->output_dir[n] = 0;
-    }
+    field_append(ctx->output_dir, sizeof ctx->output_dir, off, value, size);
     return MHD_YES;
   }
 
   if (!strcmp(key, PASSWORD_FIELD_NAME)) {
-    if (off == 0) {
-      size_t n = size < sizeof(ctx->password) - 1 ? size : sizeof(ctx->password) - 1;
-      memcpy(ctx->password, value, n);
-      ctx->password[n] = 0;
-    }
+    field_append(ctx->password, sizeof ctx->password, off, value, size);
     return MHD_YES;
   }
 
@@ -216,6 +216,10 @@ route_post(struct MHD_Connection *conn, const char *url, conn_ctx_t *ctx) {
 
   if (!strcmp(url, "/api/config")) {
     return api_config_post(conn, ctx->raw_body, ctx->raw_body_len);
+  }
+
+  if (!strcmp(url, "/api/config/test")) {
+    return api_config_test(conn, ctx->raw_body, ctx->raw_body_len);
   }
 
   if (!strcmp(url, "/api/favorites")) {

@@ -878,13 +878,25 @@ check_server_reachable(char *err, size_t err_size) {
   opts.read_timeout_sec = nntp.read_timeout_sec;
 
   if (!(conn = nntp_conn_open(&opts, NULL, 0))) {
-    snprintf(err, err_size, "could not connect to NNTP server %s:%s", nntp.host, nntp.port);
+    if (!nntp.tls && (!strcmp(nntp.port, "563") || !strcmp(nntp.port, "443"))) {
+      snprintf(err, err_size,
+               "could not connect to NNTP server %s:%s (TLS is OFF — enable TLS/SSL for port %s)",
+               nntp.host, nntp.port, nntp.port);
+    } else {
+      snprintf(err, err_size,
+               "could not connect to NNTP server %s:%s (TLS %s)",
+               nntp.host, nntp.port, nntp.tls ? "ON" : "OFF");
+    }
     return -1;
   }
 
   if (nntp.user[0] && nntp_conn_authenticate(conn, nntp.user, nntp.pass) < 0) {
     nntp_conn_close(conn);
-    snprintf(err, err_size, "NNTP authentication failed for user %s", nntp.user);
+    if (!nntp.pass[0]) {
+      snprintf(err, err_size, "NNTP authentication failed for user %s (no password saved)", nntp.user);
+    } else {
+      snprintf(err, err_size, "NNTP authentication failed for user %s", nntp.user);
+    }
     return -1;
   }
 

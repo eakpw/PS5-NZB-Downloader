@@ -49,6 +49,7 @@ enum MHD_Result api_jobs_shadowmount(struct MHD_Connection *conn, const char *id
 
 enum MHD_Result api_config_get(struct MHD_Connection *conn);
 enum MHD_Result api_config_post(struct MHD_Connection *conn, const char *body, size_t body_len);
+enum MHD_Result api_config_test(struct MHD_Connection *conn, const char *body, size_t body_len);
 
 enum MHD_Result api_logs_get(struct MHD_Connection *conn);
 /* Streams the full on-disk logfile as a download, unlike api_logs_get()'s

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "../log/log.h"
+#include "../storage/paths.h"
 #include "config.h"
 
 static void
@@ -20,11 +21,20 @@ trim(char *s) {
   s[len] = 0;
 }
 
+static void
+strip_eol(char *s) {
+  size_t len = strlen(s);
+  while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r')) {
+    s[--len] = 0;
+  }
+}
+
 void
 app_config_set_defaults(app_config_t *cfg) {
   memset(cfg, 0, sizeof *cfg);
 
-  cfg->nntp.tls               = 0;
+  snprintf(cfg->nntp.port, sizeof cfg->nntp.port, "%s", "563");
+  cfg->nntp.tls               = 1;
   cfg->nntp.max_connections   = 4;
 
   /* Fixed, not user-configurable -- tuning these turned out to be a footgun. */
@@ -46,9 +56,9 @@ static void
 apply_kv(app_config_t *cfg, const char *key, const char *val) {
   if      (!strcmp(key, "host")) snprintf(cfg->nntp.host, sizeof cfg->nntp.host, "%s", val);
   else if (!strcmp(key, "port")) snprintf(cfg->nntp.port, sizeof cfg->nntp.port, "%s", val);
-  else if (!strcmp(key, "ssl") || !strcmp(key, "tls")) cfg->nntp.tls = atoi(val);
+  else if (!strcmp(key, "ssl") || !strcmp(key, "tls")) cfg->nntp.tls = atoi(val) ? 1 : 0;
   else if (!strcmp(key, "user")) snprintf(cfg->nntp.user, sizeof cfg->nntp.user, "%s", val);
-  else if (!strcmp(key, "pass")) snprintf(cfg->nntp.pass, sizeof cfg->nntp.pass, "%s", val);
+  else if (!strcmp(key, "pass") || !strcmp(key, "password")) snprintf(cfg->nntp.pass, sizeof cfg->nntp.pass, "%s", val);
   else if (!strcmp(key, "max_connections")) cfg->nntp.max_connections = atoi(val);
   /* connect_timeout/read_timeout/retry_count are fixed in
    * app_config_set_defaults(), not settable here. */
@@ -74,15 +84,18 @@ app_config_load(const char *path, app_config_t *cfg) {
   while (fgets(line, sizeof line, f)) {
     char *key, *val, *eq;
 
-    trim(line);
-    if (line[0] == 0 || line[0] == '#') continue;
-
-    if (!(eq = strchr(line, '='))) continue;
-    *eq = 0;
+    strip_eol(line);
     key = line;
+    while (*key && isspace((unsigned char)*key)) key++;
+    if (key[0] == 0 || key[0] == '#') continue;
+
+    if (!(eq = strchr(key, '='))) continue;
+    *eq = 0;
     val = eq + 1;
     trim(key);
-    trim(val);
+    if (strcmp(key, "pass") != 0 && strcmp(key, "password") != 0) {
+      trim(val);
+    }
 
     apply_kv(cfg, key, val);
   }
@@ -96,25 +109,40 @@ app_config_load(const char *path, app_config_t *cfg) {
     snprintf(cfg->nntp.port, sizeof cfg->nntp.port, "%s", cfg->nntp.tls ? "563" : "119");
   }
   if (cfg->nntp.max_connections < 1) cfg->nntp.max_connections = 1;
+  if (cfg->nntp.max_connections > 100) cfg->nntp.max_connections = 100;
   if (cfg->storage.write_cache_mb < 0) cfg->storage.write_cache_mb = 0;
   if (cfg->storage.write_cache_mb > 256) cfg->storage.write_cache_mb = 256;
   if (cfg->queue.max_retries < 0) cfg->queue.max_retries = 0;
+  if (cfg->queue.max_retries > 10) cfg->queue.max_retries = 10;
 
   return 0;
 }
 
 int
 app_config_save(const char *path, const app_config_t *cfg) {
+  char tmp_path[600], dir[512];
+  const char *slash;
   FILE *f;
 
-  if (!(f = fopen(path, "w"))) {
-    log_error("config: fopen(%s) for write: %s", path, strerror(errno));
+  if (!path || !path[0]) return -1;
+
+  if ((slash = strrchr(path, '/')) && slash > path) {
+    size_t dlen = (size_t)(slash - path);
+    if (dlen >= sizeof dir) dlen = sizeof dir - 1;
+    memcpy(dir, path, dlen);
+    dir[dlen] = 0;
+    mkdir_p(dir, 0755);
+  }
+
+  snprintf(tmp_path, sizeof tmp_path, "%s.tmp", path);
+  if (!(f = fopen(tmp_path, "w"))) {
+    log_error("config: fopen(%s) for write: %s", tmp_path, strerror(errno));
     return -1;
   }
 
   fprintf(f, "host=%s\n", cfg->nntp.host);
   fprintf(f, "port=%s\n", cfg->nntp.port);
-  fprintf(f, "ssl=%d\n", cfg->nntp.tls);
+  fprintf(f, "ssl=%d\n", cfg->nntp.tls ? 1 : 0);
   fprintf(f, "user=%s\n", cfg->nntp.user);
   fprintf(f, "pass=%s\n", cfg->nntp.pass);
   fprintf(f, "max_connections=%d\n", cfg->nntp.max_connections);
@@ -123,7 +151,22 @@ app_config_save(const char *path, const app_config_t *cfg) {
   fprintf(f, "write_cache_mb=%d\n", cfg->storage.write_cache_mb);
   fprintf(f, "max_retries=%d\n", cfg->queue.max_retries);
 
-  fclose(f);
+  if (ferror(f) || fflush(f) != 0) {
+    log_error("config: write(%s): %s", tmp_path, strerror(errno));
+    fclose(f);
+    remove(tmp_path);
+    return -1;
+  }
+  if (fclose(f) != 0) {
+    log_error("config: fclose(%s): %s", tmp_path, strerror(errno));
+    remove(tmp_path);
+    return -1;
+  }
+  if (rename(tmp_path, path) != 0) {
+    log_error("config: rename(%s -> %s): %s", tmp_path, path, strerror(errno));
+    remove(tmp_path);
+    return -1;
+  }
   return 0;
 }
 

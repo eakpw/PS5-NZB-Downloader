@@ -19,6 +19,11 @@
   --line-bright: rgba(148, 197, 255, .32);
   --ps-blue: #0070f3;
   --ps-cyan: #38bdf8;
+  --accent: var(--ps-blue);
+  --accent2: var(--ps-cyan);
+  --field: rgba(5, 9, 20, .72);
+  --text: var(--ink);
+  --muted: var(--ink-dim);
   --ok: #34d399;
   --warn: #fbbf24;
   --bad: #f87171;
@@ -165,7 +170,7 @@ h2 {
 
 label { display: block; font-weight: 600; font-size: .84em; color: var(--ink-dim); margin: 14px 0 6px; letter-spacing: .01em; }
 label:first-of-type { margin-top: 0; }
-input[type=text], input[type=password], select, textarea {
+input[type=text], input[type=password], input[type=number], select, textarea {
   width: 100%; font: inherit; color: var(--ink);
   background: rgba(5, 9, 20, .72); border: 1px solid var(--line); border-radius: 12px;
   padding: 11px 14px; transition: border-color .18s, background .18s;
@@ -958,6 +963,11 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
 .badge.opt { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .pw-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .nntp-warn { margin-bottom: 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pass-status { margin: 6px 0 0; font-size: .82em; font-weight: 600; }
+.pass-status.ok { color: var(--ok); }
+.pass-status.warn { color: var(--warn); }
+.picker-mk { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.picker-mk[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -966,7 +976,7 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
     <div class="brand">
       <img class="logo" alt="" src="data:image/png;base64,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">
       <div class="title-wrap">
-        <h1>PS5 NZB Download Manager<span class="ver" id="ver">v0.5.2</span></h1>
+        <h1>PS5 NZB Download Manager<span class="ver" id="ver">v0.5.3</span></h1>
         <label class="theme"><span data-t="theme"></span>
           <select id="theme">
             <option value="horizonte">Horizonte</option>
@@ -1012,7 +1022,7 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
 
 <main>
   <div class="card" id="job" hidden>
-    <div class="row"><div class="grow" id="job-text"></div><button class="btn small danger" id="job-cancel" data-t="cancel"></button><button class="x" id="job-x" type="button" aria-label="Close">×</button></div>
+    <div class="row"><div class="grow" id="job-text"></div><button type="button" class="btn small danger" id="job-cancel" data-t="cancel"></button><button class="x" id="job-x" type="button" aria-label="Close">×</button></div>
     <div class="bar" id="job-bar"><div></div></div>
   </div>
 
@@ -1027,7 +1037,7 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
           <h2 data-t="phone_title"></h2>
           <ol><li data-t="phone_1"></li><li data-t="phone_2"></li><li data-t="phone_3"></li></ol>
           <p class="ok" id="phone-on" data-t="phone_on" hidden></p>
-          <button class="by-hand" id="by-hand" data-t="by_hand" hidden></button>
+          <button type="button" class="by-hand" id="by-hand" data-t="by_hand" hidden></button>
         </div>
       </div>
       <div class="pair" id="phone-offline" hidden>
@@ -1043,7 +1053,7 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
 
     <div class="card nntp-warn" id="nntp-unconfigured" hidden>
       <span class="grow" data-t="nzb_need_server"></span>
-      <button class="btn small primary" id="go-settings" data-t="nzb_open_settings"></button>
+      <button type="button" class="btn small primary" id="go-settings" data-t="nzb_open_settings"></button>
     </div>
 
     <div class="dl-grid" id="dl-grid">
@@ -1058,26 +1068,26 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
             <span class="nzb-drop-sub" data-t="nzb_drop_sub"></span>
             <span class="btn small" data-t="nzb_browse_btn"></span>
           </div>
-          <input type="file" id="nzb-file" accept=".nzb" multiple hidden>
+          <input type="file" id="nzb-file" accept=".nzb,application/x-nzb,text/xml,application/xml" multiple hidden>
           <div class="nzb-picked-list" id="nzb-picked" hidden></div>
 
           <div id="nzb-single-fields">
             <label for="nzb-name" data-t="nzb_job_name"></label>
-            <input type="text" id="nzb-name" autocomplete="off" placeholder="Optional custom name">
+            <input type="text" id="nzb-name" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-ph="nzb_name_ph">
             <label for="nzb-pw" data-t="nzb_password"></label>
-            <input type="text" id="nzb-pw" autocomplete="off" placeholder="Auto-detected from NZB or {{password}}">
+            <input type="text" id="nzb-pw" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-ph="nzb_pw_ph">
           </div>
 
           <label data-t="folder"></label>
-          <div class="row"><div class="folder grow" id="dl-folder"></div><button class="btn" id="pick-folder" data-t="choose"></button></div>
+          <div class="row"><div class="folder grow" id="dl-folder"></div><button type="button" class="btn" id="pick-folder" data-t="choose"></button></div>
           <div class="favs" id="dl-favs"></div>
 
           <label class="check"><input type="checkbox" id="nzb-shadowmount"><span data-t="nzb_shadowmount"></span></label>
           <label class="check"><input type="checkbox" id="nzb-autoinstall"><span data-t="nzb_autoinstall"></span></label>
 
           <div class="row" style="margin-top:16px">
-            <button class="btn primary grow" id="nzb-start" data-t="nzb_queue_btn"></button>
-            <button class="btn" id="nzb-clear" data-t="nzb_clear_btn" hidden></button>
+            <button type="button" class="btn primary grow" id="nzb-start" data-t="nzb_queue_btn"></button>
+            <button type="button" class="btn" id="nzb-clear" data-t="nzb_clear_btn" hidden></button>
           </div>
           <p class="msg" id="add-msg" hidden></p>
         </div>
@@ -1122,20 +1132,20 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
       <div class="path" id="fs-path"></div>
       <div class="bar-actions">
         <div class="toolbar" id="fs-plain">
-          <button class="btn small" id="fs-mkdir"></button>
-          <button class="btn small" id="fs-here"></button>
-          <button class="btn small" id="fs-fav"></button>
+          <button type="button" class="btn small" id="fs-mkdir"></button>
+          <button type="button" class="btn small" id="fs-here"></button>
+          <button type="button" class="btn small" id="fs-fav"></button>
         </div>
         <div class="toolbar" id="fs-picked" hidden>
           <b class="count" id="fs-count"></b>
-          <button class="btn small primary" id="fs-install"></button>
-          <button class="btn small primary" id="fs-extract"></button>
-          <button class="btn small primary" id="fs-nzb"></button>
-          <button class="btn small" id="fs-move"></button>
-          <button class="btn small" id="fs-copy"></button>
-          <button class="btn small" id="fs-rename"></button>
-          <button class="btn small danger" id="fs-delete"></button>
-          <button class="btn small" id="fs-none"></button>
+          <button type="button" class="btn small primary" id="fs-install"></button>
+          <button type="button" class="btn small primary" id="fs-extract"></button>
+          <button type="button" class="btn small primary" id="fs-nzb"></button>
+          <button type="button" class="btn small" id="fs-move"></button>
+          <button type="button" class="btn small" id="fs-copy"></button>
+          <button type="button" class="btn small" id="fs-rename"></button>
+          <button type="button" class="btn small danger" id="fs-delete"></button>
+          <button type="button" class="btn small" id="fs-none"></button>
         </div>
       </div>
       <label class="check all" id="fs-all-row"><input type="checkbox" id="fs-all"><span data-t="select_all"></span></label>
@@ -1152,8 +1162,8 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
     <div class="card">
       <h2 data-t="pkg_found"></h2>
       <div class="row" style="margin-bottom:12px">
-        <button class="btn small" id="pkg-scan" data-t="pkg_scan"></button>
-        <button class="btn small" id="pkg-other" data-t="pkg_other"></button>
+        <button type="button" class="btn small" id="pkg-scan" data-t="pkg_scan"></button>
+        <button type="button" class="btn small" id="pkg-other" data-t="pkg_other"></button>
       </div>
       <p class="hint" style="margin:0 0 14px" data-t="pkg_space"></p>
       <div id="pkg-found"></div>
@@ -1167,19 +1177,23 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
         <div class="cfg-grid">
           <div>
             <label for="cfg-host" data-t="cfg_host"></label>
-            <input type="text" id="cfg-host" placeholder="news.provider.com" required>
+            <input type="text" id="cfg-host" placeholder="news.provider.com" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required>
           </div>
           <div>
             <label for="cfg-port" data-t="cfg_port"></label>
-            <input type="text" id="cfg-port" placeholder="563" required>
+            <input type="text" id="cfg-port" inputmode="numeric" placeholder="563" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required>
           </div>
           <div>
             <label for="cfg-user" data-t="cfg_user"></label>
-            <input type="text" id="cfg-user" autocomplete="username">
+            <input type="text" id="cfg-user" autocomplete="username" autocorrect="off" autocapitalize="off" spellcheck="false">
           </div>
           <div>
             <label for="cfg-pass" data-t="cfg_pass"></label>
-            <input type="password" id="cfg-pass" autocomplete="current-password" placeholder="Leave blank to keep saved">
+            <div class="row">
+              <input type="password" id="cfg-pass" class="grow" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false">
+              <button type="button" class="btn small" id="cfg-pass-toggle" data-t="cfg_show"></button>
+            </div>
+            <p class="pass-status" id="cfg-pass-status"></p>
           </div>
           <div>
             <label for="cfg-conns" data-t="cfg_conns"></label>
@@ -1197,14 +1211,14 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
           <div>
             <label for="cfg-out" data-t="cfg_output_dir"></label>
             <div class="row">
-              <input type="text" id="cfg-out" class="grow" required>
+              <input type="text" id="cfg-out" class="grow" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required>
               <button type="button" class="btn" id="cfg-pick-out" data-t="choose"></button>
             </div>
           </div>
           <div>
             <label for="cfg-tmp" data-t="cfg_temp_dir"></label>
             <div class="row">
-              <input type="text" id="cfg-tmp" class="grow" required>
+              <input type="text" id="cfg-tmp" class="grow" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required>
               <button type="button" class="btn" id="cfg-pick-tmp" data-t="choose"></button>
             </div>
           </div>
@@ -1224,7 +1238,8 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
           </div>
         </div>
         <div class="row" style="margin-top:18px">
-          <button type="submit" class="btn primary" data-t="save"></button>
+          <button type="submit" class="btn primary" id="cfg-save" data-t="save"></button>
+          <button type="button" class="btn" id="cfg-test" data-t="cfg_test"></button>
           <button type="button" class="btn danger" id="cfg-exit" data-t="exit"></button>
         </div>
         <p class="msg" id="cfg-msg" hidden></p>
@@ -1243,16 +1258,16 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
     <div class="card">
       <div class="row" style="margin-bottom:12px">
         <h2 class="grow" style="margin:0" data-t="log"></h2>
-        <button class="btn small" id="log-refresh" data-t="refresh"></button>
+        <button type="button" class="btn small" id="log-refresh" data-t="refresh"></button>
         <a class="btn small" href="/api/logs/download" data-t="log_download"></a>
-        <button class="btn small danger" id="exit" data-t="exit"></button>
+        <button type="button" class="btn small danger" id="exit" data-t="exit"></button>
       </div>
       <pre class="log" id="log"></pre>
     </div>
   </section>
 
   <footer id="foot">
-    <button id="show-log" data-t="tab_log"></button>
+    <button type="button" id="show-log" data-t="tab_log"></button>
   </footer>
 </main>
 
@@ -1261,8 +1276,8 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
     <h3 id="modal-title"></h3>
     <div id="modal-body"></div>
     <div class="actions" style="margin-top:16px">
-      <button class="btn" id="modal-no"></button>
-      <button class="btn primary" id="modal-yes"></button>
+      <button type="button" class="btn" id="modal-no"></button>
+      <button type="button" class="btn primary" id="modal-yes"></button>
     </div>
   </div>
 </div>
@@ -1834,7 +1849,20 @@ const NZB_I18N_EN = {
   cfg_write_cache: "RAM write cache (sequential disk bursts)",
   cfg_cache_off: "Off (direct write)",
   cfg_cache_128: "128 MB (recommended)",
-  cfg_saved: "Settings saved. NNTP pool updates automatically when idle.",
+  cfg_show: "Show",
+  cfg_hide: "Hide",
+  cfg_pass_saved: "✓ Password saved on PS5",
+  cfg_pass_empty: "No password saved yet",
+  cfg_pass_ph_saved: "Saved — leave blank to keep current",
+  cfg_pass_ph_empty: "Enter NNTP password",
+  cfg_test: "Test Connection",
+  cfg_testing: "Testing NNTP connection…",
+  cfg_test_ok: "Connection OK ({host}:{port}, TLS {tls}{auth}).",
+  cfg_saving: "Saving…",
+  cfg_saved: "Settings saved ({pass}). NNTP pool updates automatically when idle.",
+  nzb_name_ph: "Optional custom name",
+  nzb_pw_ph: "Auto-detected from NZB or {{password}}",
+  create: "Create",
   log_download: "Download log",
   faq_q1: "Can the PS5 download in Rest Mode?",
   faq_a1: "No. Rest Mode cuts networking and freezes homebrew payloads, and can crash on wake. Keep the console awake while downloading or extracting.",
@@ -1883,6 +1911,7 @@ I18N.tr = Object.assign({}, I18N.en, {
   move: "Taşı",
   copy: "Kopyala",
   save: "Kaydet",
+  create: "Oluştur",
   back: "Geri",
   refresh: "Yenile",
   exit: "Uygulamayı Kapat",
@@ -1901,7 +1930,9 @@ I18N.tr = Object.assign({}, I18N.en, {
   nzb_drop_sub: "{{şifre}} ve XML meta şifreleri otomatik algılanır",
   nzb_browse_btn: ".nzb Dosyası Seç",
   nzb_job_name: "İş adı (isteğe bağlı)",
+  nzb_name_ph: "İsteğe bağlı özel ad",
   nzb_password: "Arşiv şifresi (isteğe bağlı)",
+  nzb_pw_ph: "NZB veya {{şifre}} içinden otomatik algılanır",
   nzb_shadowmount: "Shadowmount'a ekle",
   nzb_shadowmount_btn: "Shadowmount",
   nzb_shadowmount_ok: "Shadowmount'a eklendi: {path}",
@@ -1949,7 +1980,17 @@ I18N.tr = Object.assign({}, I18N.en, {
   cfg_write_cache: "RAM yazma önbelleği (sıralı disk yazımı)",
   cfg_cache_off: "Kapalı (doğrudan yazma)",
   cfg_cache_128: "128 MB (önerilen)",
-  cfg_saved: "Ayarlar kaydedildi. NNTP bağlantı havuzu otomatik güncellenecek.",
+  cfg_show: "Göster",
+  cfg_hide: "Gizle",
+  cfg_pass_saved: "✓ Şifre PS5'te kayıtlı",
+  cfg_pass_empty: "Henüz şifre kayıtlı değil",
+  cfg_pass_ph_saved: "Kayıtlı — korumak için boş bırakın",
+  cfg_pass_ph_empty: "NNTP şifresini girin",
+  cfg_test: "Bağlantıyı Test Et",
+  cfg_testing: "NNTP bağlantısı test ediliyor…",
+  cfg_test_ok: "Bağlantı başarılı ({host}:{port}, TLS {tls}{auth}).",
+  cfg_saving: "Kaydediliyor…",
+  cfg_saved: "Ayarlar kaydedildi ({pass}). NNTP bağlantı havuzu otomatik güncellenecek.",
   log_download: "Günlüğü indir",
   pkg_installs: "PKG Kurulumları",
   pkg_found: "Disklerde Bulunan PKG'ler",
@@ -2214,6 +2255,7 @@ function renderPhone() {
 /* ---------- Modal ---------- */
 let modalDone = null;
 function modal(opts) {
+  if (modalDone) modalDone(false);
   return new Promise(function (resolve) {
     $("modal-title").textContent = opts.title;
     const body = $("modal-body"); body.innerHTML = "";
@@ -2286,6 +2328,7 @@ $("tab-settings").onclick = function () { showTab("settings"); };
 $("tab-help").onclick = function () { showTab("help"); };
 $("show-log").onclick = function () { showTab("log"); window.scrollTo(0, 0); };
 $("go-settings").onclick = function () { showTab("settings"); };
+$("by-hand").onclick = function () { $("phone-card").hidden = true; $("dl-grid").scrollIntoView({ behavior: "smooth", block: "start" }); };
 $("scroll-more").onclick = function () { $("dl-grid").scrollIntoView({ behavior: "smooth", block: "start" }); };
 window.addEventListener("scroll", function () { $("scroll-more").classList.toggle("gone", window.scrollY > 40); }, { passive: true });
 $("lang").onchange = function () { lang = $("lang").value; langFromUser = true; store("ps5nzb.lang", lang); applyLang(); };
@@ -2299,7 +2342,7 @@ function artCss(v) {
   s.textContent = css;
   document.head.appendChild(s);
 }
-artCss("0.5.2");
+artCss("0.5.3");
 
 /* ---------- Shared State ---------- */
 let state = null, statusData = null, jobsData = [], configData = null, exData = [];
@@ -2447,8 +2490,17 @@ $("nzb-drop").onkeydown = function (e) { if (e.key === "Enter" || e.key === " ")
 $("nzb-drop").ondragover = function (e) { e.preventDefault(); $("nzb-drop").classList.add("over"); };
 $("nzb-drop").ondragleave = function () { $("nzb-drop").classList.remove("over"); };
 $("nzb-drop").ondrop = function (e) { e.preventDefault(); $("nzb-drop").classList.remove("over"); if (e.dataTransfer.files.length) setPickedNzbs(e.dataTransfer.files); };
-$("nzb-file").onchange = function () { if ($("nzb-file").files.length) setPickedNzbs($("nzb-file").files); };
+$("nzb-file").onchange = function () {
+  const files = $("nzb-file").files ? Array.from($("nzb-file").files) : [];
+  $("nzb-file").value = "";
+  if (files.length) setPickedNzbs(files);
+};
 $("nzb-clear").onclick = clearPickedNzbs;
+["nzb-name", "nzb-pw"].forEach(function (id) {
+  $(id).addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && pickedNzbFiles.length) { e.preventDefault(); $("nzb-start").click(); }
+  });
+});
 
 $("nzb-start").onclick = async function () {
   if (!pickedNzbFiles.length) { addMsg(t("nzb_no_file"), true); return; }
@@ -2459,14 +2511,16 @@ $("nzb-start").onclick = async function () {
     for (let i = 0; i < pickedNzbFiles.length; i++) {
       const f = pickedNzbFiles[i];
       const fd = new FormData();
-      fd.append("nzb", f, f.name);
       const disp = pickedNzbFiles.length === 1 ? ($("nzb-name").value.trim() || suggestJobName(f.name)) : suggestJobName(f.name);
       const pw = pickedNzbFiles.length === 1 ? $("nzb-pw").value.trim() : await detectNzbPassword(f);
+      /* Append small metadata fields before the multi-MB nzb file so they
+       * never land across an MHD post-processor chunk boundary. */
       fd.append("display_name", disp);
       fd.append("output_dir", dlFolder || "");
       if (pw) fd.append("password", pw);
       fd.append("add_to_shadowmount", $("nzb-shadowmount").checked ? "1" : "0");
       fd.append("auto_install_pkgs", $("nzb-autoinstall").checked ? "1" : "0");
+      fd.append("nzb", f, f.name);
       const r = await fetch("/api/jobs", { method: "POST", body: fd });
       const data = await r.json().catch(function () { return {}; });
       if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
@@ -2489,9 +2543,13 @@ async function addLocalNzb(path) {
   const detectedPw = extractFilenamePassword(name);
   const node = el("div");
   node.appendChild(el("label", "", t("nzb_job_name")));
-  const nameIn = el("input"); nameIn.type = "text"; nameIn.value = suggested; node.appendChild(nameIn);
+  const nameIn = el("input"); nameIn.type = "text"; nameIn.value = suggested; nameIn.spellcheck = false;
+  nameIn.addEventListener("keydown", function (e) { if (e.key === "Enter" && modalDone) { e.preventDefault(); modalDone(true); } });
+  node.appendChild(nameIn);
   node.appendChild(el("label", "", t("nzb_password")));
-  const pwIn = el("input"); pwIn.type = "text"; pwIn.value = detectedPw; pwIn.placeholder = t("nzb_pw_placeholder"); node.appendChild(pwIn);
+  const pwIn = el("input"); pwIn.type = "text"; pwIn.value = detectedPw; pwIn.placeholder = t("nzb_pw_placeholder"); pwIn.spellcheck = false;
+  pwIn.addEventListener("keydown", function (e) { if (e.key === "Enter" && modalDone) { e.preventDefault(); modalDone(true); } });
+  node.appendChild(pwIn);
   const smRow = el("label", "check"), smCb = el("input"); smCb.type = "checkbox"; smRow.appendChild(smCb); smRow.appendChild(el("span", "", t("nzb_shadowmount"))); node.appendChild(smRow);
   const aiRow = el("label", "check"), aiCb = el("input"); aiCb.type = "checkbox"; aiRow.appendChild(aiCb); aiRow.appendChild(el("span", "", t("nzb_autoinstall"))); node.appendChild(aiRow);
   const ok = await modal({ title: t("nzb_add_title") + ": " + name, node: node, yes: t("nzb_queue_btn") });
@@ -2523,7 +2581,7 @@ async function openJobDetails(jobId) {
     const pwLbl = el("p", "hint", t("nzb_pw_count", { n: j.password_count || 0 }));
     pwWrap.appendChild(pwLbl);
     const pwRow = el("div", "row");
-    const pwIn = el("input", "grow"); pwIn.type = "text"; pwIn.placeholder = t("nzb_pw_placeholder");
+    const pwIn = el("input", "grow"); pwIn.type = "text"; pwIn.placeholder = t("nzb_pw_placeholder"); pwIn.spellcheck = false;
     const pwAddBtn = el("button", "btn small", t("nzb_pw_add")); pwAddBtn.type = "button";
     const pwMsg = el("p", "msg"); pwMsg.hidden = true;
     pwAddBtn.onclick = async function () {
@@ -2539,6 +2597,9 @@ async function openJobDetails(jobId) {
         pwMsg.hidden = false; pwMsg.className = "msg bad"; pwMsg.textContent = e.message;
       }
     };
+    pwIn.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); pwAddBtn.click(); }
+    });
     pwRow.appendChild(pwIn); pwRow.appendChild(pwAddBtn);
     if (j.state === "failed" || j.state === "cancelled") {
       const pwRetryBtn = el("button", "btn small primary", t("nzb_pw_retry")); pwRetryBtn.type = "button";
@@ -2838,24 +2899,87 @@ async function loadExtractions() {
 }
 
 /* ---------- Settings Tab (Usenet NNTP 1-100 + Storage) ---------- */
+let cfgHasPassword = false;
 function cfgMsg(text, bad) {
   const m = $("cfg-msg"); m.hidden = !text;
   m.textContent = text || "";
   m.className = "msg " + (bad ? "bad" : "ok");
+}
+function updatePassStatus(hasPass) {
+  cfgHasPassword = !!hasPass;
+  const st = $("cfg-pass-status"), inp = $("cfg-pass");
+  if (st) {
+    st.textContent = cfgHasPassword ? t("cfg_pass_saved") : t("cfg_pass_empty");
+    st.className = "pass-status " + (cfgHasPassword ? "ok" : "warn");
+  }
+  if (inp) {
+    inp.placeholder = cfgHasPassword ? t("cfg_pass_ph_saved") : t("cfg_pass_ph_empty");
+  }
+}
+function syncPassToggleLabel() {
+  const inp = $("cfg-pass"), btn = $("cfg-pass-toggle");
+  if (inp && btn) btn.textContent = inp.type === "password" ? t("cfg_show") : t("cfg_hide");
+}
+$("cfg-pass-toggle").onclick = function () {
+  const inp = $("cfg-pass");
+  inp.type = inp.type === "password" ? "text" : "password";
+  syncPassToggleLabel();
+};
+$("cfg-tls").onchange = function () {
+  const port = $("cfg-port").value.trim();
+  if ($("cfg-tls").checked && (!port || port === "119")) $("cfg-port").value = "563";
+  else if (!$("cfg-tls").checked && (!port || port === "563")) $("cfg-port").value = "119";
+};
+$("cfg-port").addEventListener("input", function () {
+  const port = $("cfg-port").value.trim();
+  if (port === "563" || port === "443") $("cfg-tls").checked = true;
+  else if (port === "119") $("cfg-tls").checked = false;
+});
+function buildConfigPayload() {
+  let conns = parseInt($("cfg-conns").value, 10) || 4;
+  if (conns < 1) conns = 1;
+  if (conns > 100) conns = 100;
+  let retries = parseInt($("cfg-retries").value, 10);
+  if (isNaN(retries) || retries < 0) retries = 0;
+  if (retries > 10) retries = 10;
+  const tls = $("cfg-tls").checked;
+  const port = $("cfg-port").value.trim() || (tls ? "563" : "119");
+  const payload = {
+    nntp: {
+      host: $("cfg-host").value.trim(),
+      port: port,
+      tls: tls,
+      user: $("cfg-user").value.trim(),
+      max_connections: conns,
+    },
+    storage: {
+      output_dir: $("cfg-out").value.trim(),
+      temp_dir: $("cfg-tmp").value.trim(),
+      write_cache_mb: parseInt($("cfg-cache").value, 10) || 0,
+    },
+    queue: {
+      max_retries: retries,
+    },
+  };
+  if ($("cfg-pass").value.length > 0) payload.nntp.password = $("cfg-pass").value;
+  return payload;
 }
 async function loadConfigForm() {
   try {
     configData = await api("GET", "/api/config");
     const n = configData.nntp || {}, s = configData.storage || {}, q = configData.queue || {};
     $("cfg-host").value = n.host || "";
-    $("cfg-port").value = n.port || "563";
-    $("cfg-tls").checked = !!n.tls;
+    $("cfg-port").value = n.port || (n.tls === false ? "119" : "563");
+    $("cfg-tls").checked = n.tls !== undefined ? !!n.tls : true;
     $("cfg-user").value = n.user || "";
     $("cfg-pass").value = "";
+    $("cfg-pass").type = "password";
+    syncPassToggleLabel();
+    updatePassStatus(!!n.has_password);
     $("cfg-conns").value = n.max_connections || 4;
     $("cfg-out").value = s.output_dir || "";
     $("cfg-tmp").value = s.temp_dir || "";
-    $("cfg-retries").value = q.max_retries ?? 2;
+    $("cfg-retries").value = q.max_retries ?? 3;
     {
       const wc = (typeof s.write_cache_mb === "number") ? s.write_cache_mb : 128;
       const sel = $("cfg-cache");
@@ -2876,38 +3000,44 @@ $("cfg-pick-tmp").onclick = async function () {
 };
 $("cfg-form").onsubmit = async function (e) {
   e.preventDefault();
-  let conns = parseInt($("cfg-conns").value, 10) || 4;
-  if (conns < 1) conns = 1;
-  if (conns > 100) conns = 100;
-  const payload = {
-    nntp: {
-      host: $("cfg-host").value.trim(),
-      port: $("cfg-port").value.trim() || "563",
-      tls: $("cfg-tls").checked,
-      user: $("cfg-user").value.trim(),
-      max_connections: conns,
-    },
-    storage: {
-      output_dir: $("cfg-out").value.trim(),
-      temp_dir: $("cfg-tmp").value.trim(),
-      write_cache_mb: parseInt($("cfg-cache").value, 10) || 0,
-    },
-    queue: {
-      max_retries: parseInt($("cfg-retries").value, 10) || 0,
-    },
-  };
-  if ($("cfg-pass").value) payload.nntp.password = $("cfg-pass").value;
+  const payload = buildConfigPayload();
+  const saveBtn = $("cfg-save"), testBtn = $("cfg-test");
+  saveBtn.disabled = true; testBtn.disabled = true;
+  cfgMsg(t("cfg_saving"), false);
   try {
     configData = await api("POST", "/api/config", payload);
+    const n = (configData && configData.nntp) || {};
+    $("cfg-port").value = n.port || payload.nntp.port;
+    $("cfg-tls").checked = !!n.tls;
     $("cfg-pass").value = "";
+    $("cfg-pass").type = "password";
+    syncPassToggleLabel();
+    updatePassStatus(!!n.has_password);
     if (!store("ps5nzb.folder") && payload.storage.output_dir) {
       dlFolder = payload.storage.output_dir;
       showFolder();
     }
-    cfgMsg(t("cfg_saved"), false);
+    cfgMsg(t("cfg_saved", { pass: n.has_password ? t("cfg_pass_saved") : t("cfg_pass_empty") }), false);
     poll();
   } catch (err) {
     cfgMsg(err.message, true);
+  } finally {
+    saveBtn.disabled = false; testBtn.disabled = false;
+  }
+};
+$("cfg-test").onclick = async function () {
+  const payload = buildConfigPayload();
+  const saveBtn = $("cfg-save"), testBtn = $("cfg-test");
+  saveBtn.disabled = true; testBtn.disabled = true;
+  cfgMsg(t("cfg_testing"), false);
+  try {
+    const res = await api("POST", "/api/config/test", { nntp: payload.nntp });
+    const auth = res.authenticated ? " · Auth OK" : "";
+    cfgMsg(t("cfg_test_ok", { host: res.host || payload.nntp.host, port: res.port || payload.nntp.port, tls: res.tls ? "ON" : "OFF", auth: auth }), false);
+  } catch (err) {
+    cfgMsg(err.message, true);
+  } finally {
+    saveBtn.disabled = false; testBtn.disabled = false;
   }
 };
 $("cfg-exit").onclick = function () { $("exit").click(); };
@@ -3360,7 +3490,7 @@ function renderJob() {
   else text = j.state === "done" ? t("job_done") : j.state === "failed" ? j.code === "exists" ? t("exists", { name: j.error }) : t("job_failed", { error: errText(j.error, j.op) }) : t("job_cancelled");
   $("job-text").textContent = text;
   $("job-cancel").hidden = j.state !== "running";
-  $("job-x").hidden = j.state !== "running";
+  $("job-x").hidden = j.state === "running";
   $("job-bar").className = "bar " + (j.state === "running" ? "active" : j.state === "done" ? "done" : "failed");
   $("job-bar").firstChild.style.width = (j.state === "done" ? 100 : pct) + "%";
   if (j.state !== "running" && extracting && j.op === "extract") {
@@ -3382,9 +3512,18 @@ async function pickFolder(start, opts) {
   const up = el("button", "btn small", t("up")), mk = el("button", "btn small", t("new_folder"));
   up.type = "button"; mk.type = "button";
   bar.appendChild(up); bar.appendChild(mk);
-  node.appendChild(rootsBox); node.appendChild(favBox); node.appendChild(pathBox); node.appendChild(bar); node.appendChild(list);
+
+  /* Inline new-folder bar instead of window.prompt() (which PS5/mobile webviews block). */
+  const mkRow = el("div", "picker-mk"); mkRow.hidden = true;
+  const mkIn = el("input", "grow"); mkIn.type = "text"; mkIn.placeholder = t("folder_name"); mkIn.spellcheck = false;
+  const mkOk = el("button", "btn small primary", t("create")); mkOk.type = "button";
+  const mkErr = el("p", "msg bad"); mkErr.hidden = true;
+  mkRow.appendChild(mkIn); mkRow.appendChild(mkOk);
+
+  node.appendChild(rootsBox); node.appendChild(favBox); node.appendChild(pathBox); node.appendChild(bar); node.appendChild(mkRow); node.appendChild(mkErr); node.appendChild(list);
   let data = null;
   async function go(path) {
+    mkRow.hidden = true; mkErr.hidden = true;
     try { data = await api("GET", "/api/fs/list?path=" + encodeURIComponent(path)); cur = data.path; } catch (e) { data = null; }
     renderRoots(rootsBox, go, cur);
     favBox.innerHTML = "";
@@ -3406,11 +3545,27 @@ async function pickFolder(start, opts) {
     });
   }
   up.onclick = function () { if (data && !data.root) go(parentOf(cur)); };
-  mk.onclick = async function () {
-    const name = window.prompt(t("folder_name"), "");
-    if (!name || !name.trim()) return;
-    try { await api("POST", "/api/fs/mkdir", { path: joinPath(cur, name.trim()) }); go(joinPath(cur, name.trim())); } catch (e) { pathBox.textContent = errText(e.message); }
+  async function doMkdir() {
+    const name = mkIn.value.trim();
+    if (!name || !cur) return;
+    mkErr.hidden = true;
+    try {
+      await api("POST", "/api/fs/mkdir", { path: joinPath(cur, name) });
+      mkIn.value = ""; mkRow.hidden = true;
+      go(joinPath(cur, name));
+    } catch (e) {
+      mkErr.hidden = false; mkErr.textContent = errText(e.message);
+    }
+  }
+  mk.onclick = function () {
+    mkRow.hidden = !mkRow.hidden;
+    mkErr.hidden = true;
+    if (!mkRow.hidden) { mkIn.value = ""; mkIn.focus(); }
   };
+  mkOk.onclick = doMkdir;
+  mkIn.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); doMkdir(); }
+  });
   const where = opts.dest || { label: t("folder") };
   function showDest() {
     const p = placeNode("", cur ? (where.path ? where.path(cur) : cur) : "", where.label);
@@ -3446,6 +3601,9 @@ function applyLang() {
   document.documentElement.lang = lang === "pt" ? "pt-BR" : lang;
   $("lang").value = lang;
   document.querySelectorAll("[data-t]").forEach(function (e) { e.textContent = t(e.getAttribute("data-t")); });
+  document.querySelectorAll("[data-ph]").forEach(function (e) { e.placeholder = t(e.getAttribute("data-ph")); });
+  syncPassToggleLabel();
+  updatePassStatus(cfgHasPassword);
   showFolder(); renderDownloads(true); renderFaq(); renderFs(); renderPkg();
 }
 
@@ -3466,7 +3624,7 @@ async function poll() {
     if (!langFromUser && state.lang && I18N[state.lang] && state.lang !== lang) {
       lang = state.lang; applyLang();
     }
-    $("ver").textContent = "v" + (state.version || "0.5.2") + (state.fw ? " · FW " + state.fw : "");
+    $("ver").textContent = "v" + (state.version || "0.5.3") + (state.fw ? " · FW " + state.fw : "");
     if (!dlFolder && state.default_dir) { dlFolder = state.default_dir; showFolder(); }
 
     $("stat-speed").textContent = fmtSpeed(statusData.download_speed_bytes_per_sec || 0);
