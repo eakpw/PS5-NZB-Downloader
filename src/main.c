@@ -13,6 +13,7 @@
 #include <arpa/inet.h>
 
 #include "config/config.h"
+#include "dm/dm_compat.h"
 #include "dm/exhistory.h"
 #include "dm/favorites.h"
 #include "dm/fs.h"
@@ -165,8 +166,8 @@ main(int argc, char **argv) {
     char ip[64];
 
     get_local_ip(ip, sizeof ip);
-    log_info("main: PS5 NZB Download Manager v0.5.3 starting, web UI on port %d", HTTP_PORT);
-    notify("PS5 NZB Download Manager v0.5.3 on %s:%d", ip, HTTP_PORT);
+    log_info("main: PS5 NZB Download Manager v" PSDM_VERSION " starting, web UI on port %d", HTTP_PORT);
+    notify("PS5 NZB Download Manager v" PSDM_VERSION " on %s:%d", ip, HTTP_PORT);
   }
 
   httpd_listen(HTTP_PORT); /* blocks until httpd_stop() (SIGINT/SIGTERM) */

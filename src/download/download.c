@@ -271,14 +271,14 @@ job_was_cancelled(const job_t *job) {
 static void
 job_busy_begin(job_t *job) {
   queue_lock();
-  job->busy = 1;
+  job->busy++;
   queue_unlock();
 }
 
 static void
 job_busy_end(job_t *job) {
   queue_lock();
-  job->busy = 0;
+  job->busy--;
   queue_unlock();
 }
 
@@ -324,10 +324,19 @@ dl_pwrite_all(int fd, const unsigned char *buf, size_t len, off_t off) {
   return 0;
 }
 
+static void
+segment_mark_downloaded(void *context) {
+  job_segment_t *seg = context;
+
+  queue_lock();
+  seg->downloaded = 1;
+  queue_unlock();
+}
+
 /* Flushes sc->wbuf (if non-empty) either into the async RAM write cache or
  * directly via pwrite() at sc->offset + sc->written. Safe to call when empty. */
 static void
-segment_flush(segment_ctx_t *sc) {
+segment_flush(segment_ctx_t *sc, int final_chunk) {
   if (sc->wbuf_len == 0) return;
 
   if (sc->write_failed || sc->fs->open_failed || !sc->wbuf) {
@@ -356,7 +365,8 @@ segment_flush(segment_ctx_t *sc) {
       sc->wbuf = NULL; /* zero-copy ownership transfer to write_cache */
     }
 
-    if (write_cache_submit(sc->fs->wc, sc->fs->file_idx, off, handoff, len) < 0) {
+    if (write_cache_submit(sc->fs->wc, sc->fs->file_idx, off, handoff, len,
+                           final_chunk ? sc->seg : NULL) < 0) {
       sc->write_failed = 1;
       sc->wbuf_len = 0;
       return;
@@ -368,6 +378,7 @@ segment_flush(segment_ctx_t *sc) {
   }
 
   if (sc->fs->fd < 0) {
+    sc->write_failed = 1;
     sc->wbuf_len = 0;
     return;
   }
@@ -404,13 +415,14 @@ buffer_append(segment_ctx_t *sc, const void *data, size_t len) {
     len = remaining_budget > 0 ? (size_t)remaining_budget : 0;
   }
 
+  /* Flush only when more data arrives, leaving the last chunk for validation. */
   while (len > 0) {
     size_t space = sc->wbuf_cap - sc->wbuf_len;
     size_t take = len < space ? len : space;
 
     if (take == 0) {
       if (sc->streaming_mode) {
-        segment_flush(sc);
+        segment_flush(sc, 0);
         if (sc->write_failed) return;
         continue;
       }
@@ -421,8 +433,6 @@ buffer_append(segment_ctx_t *sc, const void *data, size_t len) {
     sc->wbuf_len += take;
     p += take;
     len -= take;
-
-    if (sc->streaming_mode && sc->wbuf_len == sc->wbuf_cap) segment_flush(sc);
   }
 }
 
@@ -616,10 +626,6 @@ segment_done_cb(void *ctx, int status) {
   segment_ctx_t *sc = ctx;
   int ok = 0;
 
-  if (sc->streaming_mode) {
-    segment_flush(sc); /* write out remaining streaming tail before judging completeness */
-  }
-
   if (sc->write_failed || sc->fs->open_failed) {
     /* already logged in resolve_segment_range()/segment_flush() */
   } else if (status != 220 && status != 222) {
@@ -630,6 +636,9 @@ segment_done_cb(void *ctx, int status) {
   } else if (!sc->range_resolved || sc->yenc_state != YENC_DONE || sc->yenc_failed) {
     log_warn("[%s] download: segment %s: no valid yEnc framing found in the article body",
               sc->job->id, sc->seg->message_id);
+  } else if (sc->budget_warned || sc->written + (long)sc->wbuf_len != sc->budget) {
+    log_warn("[%s] download: segment %s: decoded size does not match the declared %ld bytes",
+             sc->job->id, sc->seg->message_id, sc->budget);
   } else {
     /* Single-pass zlib CRC32 over the full decoded segment buffer before any
      * bytes reach disk or the RAM write cache. */
@@ -640,7 +649,7 @@ segment_done_cb(void *ctx, int status) {
       log_warn("[%s] download: segment %s: yEnc CRC32 mismatch (got %08lx, expected %08lx) - corrupt article",
                 sc->job->id, sc->seg->message_id, crc32_final(sc->crc), (unsigned long)sc->expected_crc);
     } else {
-      if (!sc->streaming_mode) segment_flush(sc);
+      segment_flush(sc, 1);
       if (!sc->write_failed && !sc->fs->open_failed) ok = 1;
     }
   }
@@ -653,11 +662,9 @@ segment_done_cb(void *ctx, int status) {
     log_debug("[%s] download: segment %s: decoded %ld byte(s)",
               sc->job->id, sc->seg->message_id, sc->budget);
 
-    /* O(1) mark via direct pointer (replaces O(N) strcmp scan across every
-     * file/segment under global queue_lock). */
-    queue_lock();
-    sc->seg->downloaded = 1;
-    queue_unlock();
+    /* The cache writer marks the segment after writing its final chunk.
+     * Earlier chunks for that segment were queued at lower offsets. */
+    if (!sc->fs->wc || sc->budget == 0) segment_mark_downloaded(sc->seg);
 
     /* A checkpoint only rewrites job.c's compact ".progress" bitmap now
      * (see queue_job_progress_snapshot()'s comment) -- not the whole job
@@ -759,7 +766,8 @@ download_segments(job_t *job, job_file_t **files, size_t file_count) {
       log_error("[%s] download: could not create %s", job->id, dir);
     } else if ((wc = write_cache_create(file_count,
                                         (size_t)cache_mb * 1024ULL * 1024ULL,
-                                        app_stats_add_bytes))) {
+                                        app_stats_add_bytes,
+                                        segment_mark_downloaded))) {
       for (fi = 0; fi < file_count; fi++) {
         char path[900];
         job_file_path(job, files[fi], path, sizeof path);
@@ -839,9 +847,17 @@ download_segments(job_t *job, job_file_t **files, size_t file_count) {
   pthread_cond_destroy(&st.cond);
 
   if (wc) {
+    unsigned char *bitmap;
+    size_t len;
+
     if (write_cache_finish(wc) < 0) {
       log_error("[%s] download: RAM write cache reported disk I/O errors during flush", job->id);
     }
+    /* Worker checkpoints can run before trailing cached writes finish. */
+    queue_lock();
+    bitmap = queue_job_progress_snapshot(job, &len);
+    queue_unlock();
+    if (bitmap) queue_write_job_progress(g_app.queue, job, bitmap, len);
   }
 
   /* Fallback only -- file_dl_release() already closed every file's fd as
@@ -1979,6 +1995,9 @@ downloader_main(void *arg) {
 
     queue_lock();
     next = queue_find_next_queued(g_app.queue);
+    /* NNTP workers and the RAM writer can still hold segment pointers after
+     * pause or cancel changes the job's state. */
+    if (next) next->busy++;
     queue_unlock();
 
     if (!next) {
@@ -1996,6 +2015,7 @@ downloader_main(void *arg) {
 
     pool_idle = 0;
     download_job(&d->fq, next);
+    job_busy_end(next);
   }
 
   return NULL;
