@@ -7,7 +7,7 @@
 #include "../log/log.h"
 #include "../util/notify.h"
 
-#define PSDM_VERSION "0.5.0"
+#define PSDM_VERSION "0.5.1"
 
 /* Bridge PS5-Download-Manager's log_line() / notify_ps5() onto our existing
  * logging and PS5 notification subsystems. */

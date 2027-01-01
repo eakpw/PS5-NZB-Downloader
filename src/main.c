@@ -165,8 +165,8 @@ main(int argc, char **argv) {
     char ip[64];
 
     get_local_ip(ip, sizeof ip);
-    log_info("main: PS5 NZB Download Manager v0.5.0 starting, web UI on port %d", HTTP_PORT);
-    notify("PS5 NZB Download Manager v0.5.0 on %s:%d", ip, HTTP_PORT);
+    log_info("main: PS5 NZB Download Manager v0.5.1 starting, web UI on port %d", HTTP_PORT);
+    notify("PS5 NZB Download Manager v0.5.1 on %s:%d", ip, HTTP_PORT);
   }
 
   httpd_listen(HTTP_PORT); /* blocks until httpd_stop() (SIGINT/SIGTERM) */

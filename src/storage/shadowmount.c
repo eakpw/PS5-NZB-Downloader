@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 
 #include "../log/log.h"
+#include "../util/notify.h"
 #include "paths.h"
 #include "shadowmount.h"
 
@@ -91,30 +92,66 @@ find_shadowmount_target(const char *dir, char *out_path, size_t out_size) {
   return found;
 }
 
-void
-shadowmount_register(const char *job_id, const char *dest_dir) {
+static int
+manual_lst_contains(const char *target) {
+  FILE *f = fopen(MANUAL_LST_PATH, "r");
+  char line[1400];
+  int found = 0;
+
+  if (!f) return 0;
+  while (fgets(line, sizeof line, f)) {
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+    if (!strcmp(line, target)) {
+      found = 1;
+      break;
+    }
+  }
+  fclose(f);
+  return found;
+}
+
+int
+shadowmount_register(const char *job_id, const char *dest_dir,
+                     char *out_match, size_t out_match_size) {
   char match[1200];
+  const char *base;
   FILE *f;
+
+  if (out_match && out_match_size) out_match[0] = 0;
 
   if (!find_shadowmount_target(dest_dir, match, sizeof match)) {
     log_info("[%s] shadowmount: no sce_sys/param.json or .ffpkg/.exfat/.ffpfs/.ffpfsc "
              "found under %s, not added to " MANUAL_LST_PATH, job_id, dest_dir);
-    return;
+    return 0;
+  }
+
+  if (out_match && out_match_size) snprintf(out_match, out_match_size, "%s", match);
+
+  if (manual_lst_contains(match)) {
+    log_info("[%s] shadowmount: %s already present in %s", job_id, match, MANUAL_LST_PATH);
+    return 1;
   }
 
   if (mkdir_p(MANUAL_LST_DIR, 0755) < 0) {
     log_error("[%s] shadowmount: could not create %s", job_id, MANUAL_LST_DIR);
-    return;
+    return -1;
   }
 
   if (!(f = fopen(MANUAL_LST_PATH, "a"))) {
     log_error("[%s] shadowmount: fopen(%s): %s", job_id, MANUAL_LST_PATH, strerror(errno));
-    return;
+    return -1;
   }
   if (fprintf(f, "%s\n", match) < 0) {
     log_error("[%s] shadowmount: write error appending to %s", job_id, MANUAL_LST_PATH);
+    fclose(f);
+    return -1;
   }
   fclose(f);
 
+  base = strrchr(match, '/');
+  base = base ? base + 1 : match;
   log_info("[%s] shadowmount: added %s to %s", job_id, match, MANUAL_LST_PATH);
+  notify("Shadowmount: added %s", base);
+  return 1;
 }

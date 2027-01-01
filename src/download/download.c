@@ -27,6 +27,7 @@
 #include "../nntp/nntp_conn.h"
 #include "../par2/par2.h"
 #include "../storage/paths.h"
+#include "../dm/pkg.h"
 #include "../storage/shadowmount.h"
 #include "../system/pkg_install.h"
 #include "../util/crc32.h"
@@ -1052,10 +1053,11 @@ job_ensure_nfo_scanned(job_t *job) {
 static int
 has_pkg_suffix(const char *name) {
   size_t len = strlen(name);
-  return len > 4 && !strcasecmp(name + len - 4, ".pkg");
+  return (len > 4 && !strcasecmp(name + len - 4, ".pkg")) ||
+         (len > 5 && !strcasecmp(name + len - 5, ".fpkg"));
 }
 
-/* Collects every .pkg file under dir (up to JOB_MAX_PKGS) into job->pkg_paths
+/* Collects every .pkg/.fpkg file under dir (up to JOB_MAX_PKGS) into job->pkg_paths
  * via job_add_pkg_path() -- unlike find_nfo_recursive() this doesn't stop at
  * the first match, since a title's output can legitimately contain several
  * (base game, update, DLC). */
@@ -1096,21 +1098,53 @@ job_ensure_pkg_scanned(job_t *job) {
   job->pkg_checked = 1;
 }
 
+static int
+pkg_kind_rank(const char *kind) {
+  if (!strcmp(kind, "game")) return 0;
+  if (!strcmp(kind, "update")) return 1;
+  if (!strcmp(kind, "dlc")) return 2;
+  return 3;
+}
+
 static void
 job_auto_install_pkgs(job_t *job) {
   char paths[JOB_MAX_PKGS][900];
-  size_t count, i;
+  int ranks[JOB_MAX_PKGS];
+  size_t count, i, j;
 
   queue_lock();
   count = job->auto_install_pkgs ? job->pkg_count : 0;
   for (i = 0; i < count; i++) snprintf(paths[i], sizeof paths[i], "%s", job->pkg_paths[i]);
   queue_unlock();
 
-  for (i = 0; i < count; i++) {
-    char err[256];
+  if (count == 0) return;
 
-    if (pkg_install_file(paths[i], err, sizeof err) == 0) {
-      log_info("[%s] download: auto-installed %s", job->id, paths[i]);
+  /* Inspect each package so Base games install before Updates, and Updates
+   * before DLC, matching PS5-Download-Manager's install order. */
+  for (i = 0; i < count; i++) {
+    pkg_info_t info;
+    char perr[128] = "";
+    ranks[i] = pkg_read(paths[i], &info, perr, sizeof perr) ? pkg_kind_rank(info.kind) : 3;
+  }
+  for (i = 0; i < count; i++) {
+    for (j = i + 1; j < count; j++) {
+      if (ranks[j] < ranks[i]) {
+        int tr = ranks[i];
+        char tp[900];
+        ranks[i] = ranks[j];
+        ranks[j] = tr;
+        memcpy(tp, paths[i], sizeof tp);
+        memcpy(paths[i], paths[j], sizeof paths[i]);
+        memcpy(paths[j], tp, sizeof paths[j]);
+      }
+    }
+  }
+
+  for (i = 0; i < count; i++) {
+    char err[256] = "";
+
+    if (pkg_install(paths[i], err, sizeof err)) {
+      log_info("[%s] download: auto-install queued %s", job->id, paths[i]);
     } else {
       log_warn("[%s] download: auto-install failed for %s: %s", job->id, paths[i], err);
     }
@@ -1276,7 +1310,7 @@ finalize_job(job_t *job, char *err, size_t err_size) {
     extract_unlock();
     log_info("[%s] download: extracted to %s", job->id, dest_dir);
     job->final_bytes = path_dir_total_bytes(dest_dir);
-    if (job->add_to_shadowmount) shadowmount_register(job->id, dest_dir);
+    if (job->add_to_shadowmount) shadowmount_register(job->id, dest_dir, NULL, 0);
     rmdir_recursive(temp_dir);
     return 1;
   }
@@ -1365,7 +1399,7 @@ finalize_job(job_t *job, char *err, size_t err_size) {
   }
 
   job->final_bytes = path_dir_total_bytes(dest_dir);
-  if (job->add_to_shadowmount) shadowmount_register(job->id, dest_dir);
+  if (job->add_to_shadowmount) shadowmount_register(job->id, dest_dir, NULL, 0);
   rmdir_recursive(temp_dir);
   return 1;
 }

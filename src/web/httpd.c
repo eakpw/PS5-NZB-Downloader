@@ -246,7 +246,8 @@ route_post(struct MHD_Connection *conn, const char *url, conn_ctx_t *ctx) {
     if (!strcmp(action, "resume"))   return api_jobs_resume(conn, id);
     if (!strcmp(action, "cancel"))   return api_jobs_cancel(conn, id);
     if (!strcmp(action, "retry"))    return api_jobs_retry(conn, id);
-    if (!strcmp(action, "password")) return api_jobs_add_password(conn, id, ctx->raw_body, ctx->raw_body_len);
+    if (!strcmp(action, "password"))     return api_jobs_add_password(conn, id, ctx->raw_body, ctx->raw_body_len);
+    if (!strcmp(action, "shadowmount"))  return api_jobs_shadowmount(conn, id);
     if (!strcmp(action, "install-pkgs")) return api_jobs_install_pkgs(conn, id, ctx->raw_body, ctx->raw_body_len);
 
     return json_respond_error(conn, MHD_HTTP_NOT_FOUND, "unknown job action");

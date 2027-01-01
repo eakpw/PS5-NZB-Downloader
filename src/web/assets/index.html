@@ -865,20 +865,59 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
 
 /* --- NZB Usenet additions (matching active theme tokens 1:1) --- */
 .nzb-drop {
-  border: 2px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 42%, var(--line));
   border-radius: 12px;
-  padding: 20px 14px;
+  padding: 18px 16px;
   text-align: center;
-  background: var(--field);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, var(--field)) 0%, var(--field) 100%);
   cursor: pointer;
-  transition: border-color .15s, background .15s;
+  transition: border-color .16s, background .16s, box-shadow .16s;
 }
-.nzb-drop:hover, .nzb-drop.over {
+.nzb-drop:hover, .nzb-drop:focus-visible, .nzb-drop.over {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, var(--field));
+  background: color-mix(in srgb, var(--accent) 12%, var(--field));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  outline: none;
 }
-.nzb-drop strong { display: block; font-size: 14px; margin-bottom: 4px; }
-.nzb-drop small { color: var(--muted); font-size: 12px; }
+.nzb-drop-ic {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.nzb-drop-ic svg { width: 20px; height: 20px; }
+.nzb-drop-title {
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+}
+.nzb-drop-sub {
+  font-family: inherit;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.nzb-drop .btn.small {
+  margin-top: 2px;
+  pointer-events: none;
+}
+.folder {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .nzb-picked-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .nzb-picked-item {
   display: flex; align-items: center; gap: 8px; padding: 8px 10px;
@@ -887,10 +926,18 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
 .nzb-picked-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nntp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
 .nntp-stat {
+  min-width: 0;
   background: var(--field); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
 }
 .nntp-stat small { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
-.nntp-stat b { display: block; font-size: 15px; margin-top: 3px; word-break: break-all; }
+.nntp-stat b {
+  display: block; font-size: 14.5px; margin-top: 3px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: normal;
+}
+.dl .stats { flex-wrap: wrap; gap: 8px 20px; }
+.dl .stats > div { min-width: 0; }
+.dl .stats > div.stat-path { flex: 1 1 240px; }
+.dl .stats > div.stat-path span { overflow-wrap: break-word; word-break: normal; }
 .cfg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 @media (max-width: 720px) { .cfg-grid { grid-template-columns: 1fr; } }
 .nfo-pre {
@@ -908,6 +955,7 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
 .badge.verifying, .badge.repairing, .badge.extracting { background: color-mix(in srgb, var(--accent2, var(--accent)) 22%, transparent); color: var(--accent2, var(--accent)); }
 .badge.paused { background: color-mix(in srgb, var(--muted) 22%, transparent); color: var(--muted); }
 .badge.cancelled { background: color-mix(in srgb, var(--muted) 20%, transparent); color: var(--muted); }
+.badge.opt { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .pw-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .nntp-warn { margin-bottom: 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 </style>
@@ -918,7 +966,7 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
     <div class="brand">
       <img class="logo" alt="" src="data:image/png;base64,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">
       <div class="title-wrap">
-        <h1>PS5 NZB Download Manager<span class="ver" id="ver">v0.5.0</span></h1>
+        <h1>PS5 NZB Download Manager<span class="ver" id="ver">v0.5.1</span></h1>
         <label class="theme"><span data-t="theme"></span>
           <select id="theme">
             <option value="horizonte">Horizonte</option>
@@ -1003,8 +1051,12 @@ main #page-fs { max-width: none; min-height: 70vh; padding-bottom: 24px; }
         <div class="card" id="new-card">
           <h2 data-t="nzb_add_title"></h2>
           <div class="nzb-drop" id="nzb-drop" tabindex="0" role="button">
-            <strong data-t="nzb_drop_title"></strong>
-            <small data-t="nzb_drop_sub"></small>
+            <span class="nzb-drop-ic" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            </span>
+            <span class="nzb-drop-title" data-t="nzb_drop_title"></span>
+            <span class="nzb-drop-sub" data-t="nzb_drop_sub"></span>
+            <span class="btn small" data-t="nzb_browse_btn"></span>
           </div>
           <input type="file" id="nzb-file" accept=".nzb" multiple hidden>
           <div class="nzb-picked-list" id="nzb-picked" hidden></div>
@@ -1713,12 +1765,23 @@ const I18N = {
 /* Extend I18N with Usenet NZB + Settings + Turkish (TR) strings */
 const NZB_I18N_EN = {
   tab_settings: "Settings",
+  saved_in: "Saved in",
+  size: "Size",
+  log: "Log",
+  refresh: "Refresh",
+  no_extractions: "No extractions yet.",
+  pkg_fits: "Needs {need} — {left} will remain free.",
   nzb_add_title: "Add NZB",
-  nzb_drop_title: "Drop .nzb files here or click to browse",
-  nzb_drop_sub: "Auto-detects {{password}} filenames & XML metadata",
+  nzb_drop_title: "Drop .nzb files here",
+  nzb_drop_sub: "Auto-detects {{password}} & XML metadata",
+  nzb_browse_btn: "Choose .nzb file",
   nzb_job_name: "Job name (optional)",
   nzb_password: "Archive password (optional)",
   nzb_shadowmount: "Add to Shadowmount",
+  nzb_shadowmount_btn: "Shadowmount",
+  nzb_shadowmount_ok: "Added to Shadowmount: {path}",
+  nzb_badge_sm: "Shadowmount",
+  nzb_badge_autopkg: "Auto-PKG",
   nzb_autoinstall: "Auto-install PKGs after extraction",
   nzb_queue_btn: "Add to queue",
   nzb_clear_btn: "Clear",
@@ -1792,7 +1855,11 @@ I18N.tr = Object.assign({}, I18N.en, {
   choose: "Seç",
   speed: "Hız",
   left: "Kalan",
+  size: "Boyut",
+  log: "Günlük",
   saved_in: "Konum",
+  no_extractions: "Henüz arşiv çıkarma yapılmadı.",
+  pkg_fits: "{need} gerekli — kurulum sonrası {left} boş kalır.",
   pause: "Duraklat",
   resume: "Devam",
   retry: "Tekrar dene",
@@ -1817,11 +1884,16 @@ I18N.tr = Object.assign({}, I18N.en, {
   empty_folder: "Bu klasör boş.",
   rest_hint: "İndirme veya çıkarma sürerken PS5'i Dinlenme Moduna almayın.",
   nzb_add_title: "NZB Ekle",
-  nzb_drop_title: ".nzb dosyalarını buraya bırakın veya seçmek için tıklayın",
-  nzb_drop_sub: "{{şifre}} dosya adları ve XML meta şifreleri otomatik algılanır",
+  nzb_drop_title: ".nzb dosyalarını buraya bırakın",
+  nzb_drop_sub: "{{şifre}} ve XML meta şifreleri otomatik algılanır",
+  nzb_browse_btn: ".nzb Dosyası Seç",
   nzb_job_name: "İş adı (isteğe bağlı)",
   nzb_password: "Arşiv şifresi (isteğe bağlı)",
   nzb_shadowmount: "Shadowmount'a ekle",
+  nzb_shadowmount_btn: "Shadowmount",
+  nzb_shadowmount_ok: "Shadowmount'a eklendi: {path}",
+  nzb_badge_sm: "Shadowmount",
+  nzb_badge_autopkg: "Oto-PKG",
   nzb_autoinstall: "Çıkarma sonrası PKG'leri otomatik kur",
   nzb_queue_btn: "Kuyruğa Ekle",
   nzb_clear_btn: "Temizle",
@@ -2124,6 +2196,7 @@ function renderPhone() {
 }
 
 /* ---------- Modal ---------- */
+let modalDone = null;
 function modal(opts) {
   return new Promise(function (resolve) {
     $("modal-title").textContent = opts.title;
@@ -2137,7 +2210,12 @@ function modal(opts) {
     let input = null;
     if (opts.input !== undefined) {
       input = opts.multiline ? el("textarea") : el("input");
-      if (!opts.multiline) input.type = "text";
+      if (!opts.multiline) {
+        input.type = "text";
+        input.addEventListener("keydown", function (e) {
+          if (e.key === "Enter" && modalDone) { e.preventDefault(); modalDone(true); }
+        });
+      }
       input.value = opts.input; input.spellcheck = false;
       input.setAttribute("autocapitalize", "off"); input.setAttribute("autocorrect", "off"); input.setAttribute("autocomplete", "off");
       if (opts.placeholder) input.placeholder = opts.placeholder;
@@ -2166,6 +2244,7 @@ function modal(opts) {
 }
 $("modal-yes").onclick = function () { if (modalDone) modalDone(true); };
 $("modal-no").onclick = function () { if (modalDone) modalDone(false); };
+$("modal").addEventListener("click", function (e) { if (e.target === $("modal") && modalDone) modalDone(false); });
 document.addEventListener("keydown", function (e) { if (modalDone && e.key === "Escape") modalDone(false); });
 
 
@@ -2204,7 +2283,7 @@ function artCss(v) {
   s.textContent = css;
   document.head.appendChild(s);
 }
-artCss("0.5.0");
+artCss("0.5.1");
 
 /* ---------- Shared State ---------- */
 let state = null, statusData = null, jobsData = [], configData = null, exData = [];
@@ -2270,7 +2349,7 @@ function errText(s, ctx) {
 /* ---------- Helpers ---------- */
 function stat(label, value) { const d = el("div"); d.appendChild(el("b", "", label)); d.appendChild(el("span", "", value)); return d; }
 function actionBtn(text, fn, cls) { const b = el("button", "btn small" + (cls ? " " + cls : ""), text); b.type = "button"; b.onclick = fn; return b; }
-async function act(fn) { try { await fn(); } catch (e) { await modal({ title: t("job_failed", { error: errText(e.message) }), no: null }); } poll(); }
+async function act(fn) { try { await fn(); } catch (e) { await modal({ title: t("job_failed", { error: errText(e.message) }), no: null }); } dlRenderSig = ""; poll(); }
 
 function progressBar(status, pct) {
   const bar = el("div", "bar " + status), fill = el("div");
@@ -2549,6 +2628,8 @@ function buildNzbNode(j) {
   title.appendChild(el("span", "", j.name));
   const badgeCls = j.state === "downloading" ? "running" : j.state === "completed" ? "done" : j.state;
   title.appendChild(el("span", "badge " + badgeCls, t("nzb_st_" + j.state)));
+  if (j.add_to_shadowmount) title.appendChild(el("span", "badge opt", t("nzb_badge_sm")));
+  if (j.auto_install_pkgs) title.appendChild(el("span", "badge opt", t("nzb_badge_autopkg")));
   box.appendChild(title);
 
   const info = nzbProgressInfo(j);
@@ -2568,7 +2649,11 @@ function buildNzbNode(j) {
   } else {
     stats.appendChild(stat(t("size") || "Size", fmtBytes(info.total)));
   }
-  if (j.output_dir) stats.appendChild(stat(t("saved_in"), placeText(j.output_dir + "/" + j.name)));
+  if (j.output_dir) {
+    const pstat = stat(t("saved_in"), placeText(j.output_dir + "/" + j.name));
+    pstat.className = "stat-path";
+    stats.appendChild(pstat);
+  }
   box.appendChild(stats);
 
   if (j.last_error) box.appendChild(el("p", "msg bad", j.last_error));
@@ -2586,6 +2671,16 @@ function buildNzbNode(j) {
   }
   if (j.state === "completed" && j.pkg_paths && j.pkg_paths.length) {
     a.appendChild(actionBtn(t("install") + (j.pkg_paths.length > 1 ? " (" + j.pkg_paths.length + ")" : ""), function () { installPkgs(j.pkg_paths); }, "primary"));
+  }
+  if (j.state === "completed" && (!j.pkg_paths || !j.pkg_paths.length)) {
+    a.appendChild(actionBtn(t("nzb_shadowmount_btn"), async function () {
+      try {
+        const res = await api("POST", "/api/jobs/" + encodeURIComponent(j.id) + "/shadowmount");
+        await modal({ title: t("nzb_shadowmount_btn"), text: t("nzb_shadowmount_ok", { path: res.path || "" }), no: null });
+      } catch (e) {
+        await modal({ title: t("nzb_shadowmount_btn"), text: errText(e.message), no: null });
+      }
+    }));
   }
   if (j.has_nfo) {
     a.appendChild(actionBtn(t("nzb_nfo"), function () { viewJobNfo(j); }));
@@ -2632,9 +2727,18 @@ function buildExNode(x) {
   return box;
 }
 
-function renderDownloads() {
+let dlRenderSig = "";
+function renderDownloads(force) {
   const runBox = $("dl-running"), listBox = $("dl-list"), histBox = $("history");
   if (!runBox || !listBox || !histBox) return;
+  const sig = JSON.stringify([
+    lang, dlFilter,
+    statusData ? (statusData.download_speed_bytes_per_sec || 0) : 0,
+    jobsData, exData,
+  ]);
+  if (!force && sig === dlRenderSig) return;
+  dlRenderSig = sig;
+
   runBox.innerHTML = ""; listBox.innerHTML = ""; histBox.innerHTML = "";
 
   const sorted = (jobsData || []).slice().sort(function (a, b) { return (JOB_RANK[a.state] ?? 99) - (JOB_RANK[b.state] ?? 99); });
@@ -2655,7 +2759,7 @@ function renderDownloads() {
 function setDlFilter(f) {
   dlFilter = f;
   document.querySelectorAll("#dl-filter button").forEach(function (b) { b.classList.toggle("sel", b.getAttribute("data-f") === f); });
-  renderDownloads();
+  renderDownloads(true);
 }
 document.querySelectorAll("#dl-filter button").forEach(function (b) {
   b.onclick = function () { setDlFilter(b.getAttribute("data-f")); };
@@ -3317,7 +3421,7 @@ function applyLang() {
   document.documentElement.lang = lang === "pt" ? "pt-BR" : lang;
   $("lang").value = lang;
   document.querySelectorAll("[data-t]").forEach(function (e) { e.textContent = t(e.getAttribute("data-t")); });
-  showFolder(); renderDownloads(); renderFaq(); renderFs(); renderPkg();
+  showFolder(); renderDownloads(true); renderFaq(); renderFs(); renderPkg();
 }
 
 let pollBusy = false;
@@ -3337,7 +3441,7 @@ async function poll() {
     if (!langFromUser && state.lang && I18N[state.lang] && state.lang !== lang) {
       lang = state.lang; applyLang();
     }
-    $("ver").textContent = "v" + (state.version || "0.5.0") + (state.fw ? " · FW " + state.fw : "");
+    $("ver").textContent = "v" + (state.version || "0.5.1") + (state.fw ? " · FW " + state.fw : "");
     if (!dlFolder && state.default_dir) { dlFolder = state.default_dir; showFolder(); }
 
     $("stat-speed").textContent = fmtSpeed(statusData.download_speed_bytes_per_sec || 0);
@@ -3347,7 +3451,9 @@ async function poll() {
       configData = await api("GET", "/api/config").catch(function () { return null; });
     }
     const host = configData && configData.nntp && configData.nntp.host;
-    $("stat-server").textContent = host ? (host + ":" + (configData.nntp.port || "563")) : "-";
+    const srvText = host ? (host + ":" + (configData.nntp.port || "563")) : "-";
+    $("stat-server").textContent = srvText;
+    $("stat-server").title = srvText;
     $("nntp-unconfigured").hidden = !!host;
 
     renderPhone();

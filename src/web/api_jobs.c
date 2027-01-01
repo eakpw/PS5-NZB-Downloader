@@ -10,6 +10,7 @@
 #include "../nntp/nntp_pool.h"
 #include "../nzb/nzb_parse.h"
 #include "../storage/paths.h"
+#include "../storage/shadowmount.h"
 #include "../system/pkg_install.h"
 #include "api.h"
 #include "app_state.h"
@@ -473,6 +474,10 @@ api_jobs_create(struct MHD_Connection *conn, const unsigned char *nzb_data,
   }
   job->add_to_shadowmount = add_to_shadowmount;
   job->auto_install_pkgs = auto_install_pkgs;
+  if (add_to_shadowmount || auto_install_pkgs) {
+    log_info("[%s] api_jobs: post-processing options: shadowmount=%d, auto_install_pkgs=%d",
+             job->id, add_to_shadowmount, auto_install_pkgs);
+  }
 
   queue_lock();
   if (queue_add_job(g_app.queue, job) < 0) {
@@ -549,6 +554,43 @@ api_jobs_add_password(struct MHD_Connection *conn, const char *id, const char *b
   cJSON_Delete(root);
 
   if (!resp) return json_respond_error(conn, MHD_HTTP_NOT_FOUND, "no such job");
+  return json_respond(conn, MHD_HTTP_OK, resp);
+}
+
+enum MHD_Result
+api_jobs_shadowmount(struct MHD_Connection *conn, const char *id) {
+  char dest_dir[900] = "", match[1200] = "";
+  job_t *job;
+  int found = 0, completed = 0, rc;
+  cJSON *resp;
+
+  queue_lock();
+  job = queue_find_job(g_app.queue, id);
+  if (job) {
+    found = 1;
+    completed = (job->state == JOB_COMPLETED);
+    if (completed) job_output_dest_dir(job, dest_dir, sizeof dest_dir);
+  }
+  queue_unlock();
+
+  if (!found) return json_respond_error(conn, MHD_HTTP_NOT_FOUND, "no such job");
+  if (!completed || !dest_dir[0]) {
+    return json_respond_error(conn, MHD_HTTP_CONFLICT, "job has not completed yet");
+  }
+
+  rc = shadowmount_register(id, dest_dir, match, sizeof match);
+  if (rc == 0) {
+    return json_respond_error(conn, MHD_HTTP_NOT_FOUND,
+        "no sce_sys/param.json or .ffpkg/.exfat/.ffpfs/.ffpfsc image found in output folder");
+  }
+  if (rc < 0) {
+    return json_respond_error(conn, MHD_HTTP_INTERNAL_SERVER_ERROR,
+        "could not write /data/shadowmount/manual.lst");
+  }
+
+  resp = cJSON_CreateObject();
+  cJSON_AddBoolToObject(resp, "ok", 1);
+  cJSON_AddStringToObject(resp, "path", match);
   return json_respond(conn, MHD_HTTP_OK, resp);
 }
 

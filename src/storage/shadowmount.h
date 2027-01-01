@@ -1,11 +1,15 @@
 /* Registers a completed job's output with shadowmount's manual mount
- * list, for the "Add to ShadowMount list" checkbox in the add-NZB modal.
+ * list (/data/shadowmount/manual.lst). Recursively searches dest_dir for
+ * a PS5 game folder (sce_sys/param.json) or mountable image
+ * (.ffpkg/.exfat/.ffpfs/.ffpfsc), deduplicates against existing lines in
+ * manual.lst, appends if new, and sends a PS5 notification.
+ *
+ * Returns 1 if registered (or already present), 0 if no mountable target
+ * was found under dest_dir, -1 on I/O error.
  */
 #pragma once
 
-/* Recursively searches dest_dir for a PS5 title layout: a directory
- * containing sce_sys/param.json, or failing that a loose .ffpkg/.exfat/
- * .ffpfs/.ffpfsc image file (shallowest match wins). That path is appended
- * to /data/shadowmount/manual.lst (created if needed). If nothing matches,
- * nothing is appended, just logged. job_id is only used for logging. */
-void shadowmount_register(const char *job_id, const char *dest_dir);
+#include <stddef.h>
+
+int shadowmount_register(const char *job_id, const char *dest_dir,
+                         char *out_match, size_t out_match_size);
